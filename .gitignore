@@ -8,16 +8,22 @@ venv/
 
 # Environment variables
 .env
+.env.*
+!.env.example
 
 # APERTURE local state
-data/aperture_memory.db
-data/aperture_memory.db-*
-
-data/aperture_experience.db
-data/aperture_experience.db-*
-
-data/aperture_goals.db
-data/aperture_goals.db-*
+/data/*.db
+/data/*.db-*
+/data/permissions.json
 
 # Local isolated test reports and scratch databases
 .reliability-tmp/
+
+# Private evaluation data and generated reports
+/evaluations/english_quality_20261015/
+/conversation-eval-*.json
+/quality-task-*.json
+/quality-task-*-tests.txt
+
+# Local agent handoff
+/APERTURE-HANDOFF.local.md
