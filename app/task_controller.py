@@ -80,8 +80,6 @@ def _file_requirements_supported(requirements, evidence, refs):
             _observation_path_matches(literal, observation)
             for literal in requirements for observation in files
         )
-    if not files and any(observation['tool'] == 'run_terminal' for observation in observations):
-        return True  # Shell-only evidence has no comparable structured target or effect.
     for literal, role in direct.items():
         operations = ('read', 'write') if role == 'read_write' else (role,)
         for operation in operations:

@@ -154,6 +154,26 @@ class AssessmentTests(unittest.TestCase):
                                                  self.evidence, objective='Read a.py and b.py.')
         self.assertEqual(assessment.status, 'invalid')
 
+    def test_terminal_only_evidence_cannot_verify_direct_file_operations(self):
+        self.evidence.add(*pair(tool='run_terminal', index=1, content='Exit code: 0\nOther output.'))
+        for objective, role in (('Read a.py.', 'read'), ('Update a.py.', 'write'),
+                                ('Read and update a.py.', 'read_write')):
+            with self.subTest(role=role):
+                response = SimpleNamespace(message=SimpleNamespace(content=verdict(
+                    evidence_refs=['result1'], file_requirements={'a.py': role},
+                )))
+                with patch.object(controller, 'ollama_chat', return_value=response):
+                    assessment = controller.assess_task(objective, 'Done.', self.evidence, check_file_target=True)
+                self.assertEqual(assessment.status, 'invalid')
+
+    def test_terminal_evidence_can_verify_a_non_file_task(self):
+        evidence = controller.EvidenceBundle()
+        evidence.add(*pair(tool='run_terminal', content='Exit code: 0\nPython 3'))
+        response = SimpleNamespace(message=SimpleNamespace(content=verdict(rationale='The version is observed.')))
+        with patch.object(controller, 'ollama_chat', return_value=response):
+            assessment = controller.assess_task('Show the Python version', 'Python 3', evidence, check_file_target=True)
+        self.assertEqual(assessment.status, 'satisfied')
+
     def test_partial_positive_truncation_metadata_and_model_boundary(self):
         with patch.object(controller, 'ollama_chat', return_value=SimpleNamespace(message=SimpleNamespace(content=verdict()))) as model:
             result = controller.assess_task('Locate Store definition', 'a.py:2 defines Store', self.evidence,
