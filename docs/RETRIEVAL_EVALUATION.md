@@ -11,8 +11,9 @@ from the [historical corpus](../evaluations/retrieval/baseline.json) and
 measures the H01–H36 historical group and the [F01–F10 fresh
 group](../evaluations/retrieval/fresh.json) there. It uses separate stores for
 the [I01–I08 independent group](../evaluations/retrieval/independent.json),
-the [P01–P08 pressure holdout](../evaluations/retrieval/pressure.json), and
-the [D01–D08 depth holdout](../evaluations/retrieval/depth.json).
+the [P01–P08 pressure holdout](../evaluations/retrieval/pressure.json),
+the [D01–D08 depth holdout](../evaluations/retrieval/depth.json), and
+the [DF01–DF06 depth follow-up](RETRIEVAL_DEPTH_FOLLOWUP.md).
 The report identifies the corpus for each group in `corpus_by_group`.
 The twelve original tuning queries remain in the historical fixture to
 preserve its identity. The SQLite and inference guards apply throughout the run.

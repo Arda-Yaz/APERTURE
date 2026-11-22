@@ -47,6 +47,8 @@ class RetrievalEvaluationTests(unittest.TestCase):
                 '62c1306a37421705095067fa9f7336e2e19a43b2ed647ef902d62a319d16ef01',
             'evaluations/retrieval/depth.json':
                 '65550267a1be852995c0694b7ff332ef2f8810c9a46102efb80a402b381f4661',
+            'evaluations/retrieval/depth_followup.json':
+                'b994f9688733bff85460686eba342f7b4c977282e3e5f7318811d6fb3c2fc535',
         })
         self.assertEqual(report['corpus_by_group'], {
             'historical': 'evaluations/retrieval/baseline.json',
@@ -54,6 +56,7 @@ class RetrievalEvaluationTests(unittest.TestCase):
             'independent': 'evaluations/retrieval/independent.json',
             'pressure': 'evaluations/retrieval/pressure.json',
             'depth': 'evaluations/retrieval/depth.json',
+            'depth_followup': 'evaluations/retrieval/depth_followup.json',
         })
         for split, corpus in report['corpus_by_group'].items():
             fixture = json.loads((ROOT / corpus).read_text(encoding='utf-8'))
@@ -95,6 +98,18 @@ class RetrievalEvaluationTests(unittest.TestCase):
         depth = report['groups']['depth']['actor_selector']['metrics']
         self.assertEqual(depth['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
         self.assertEqual(depth['strong_current_recall_at_5'], retrieval_eval.rate(2, 2))
+        followup = report['groups']['depth_followup']['actor_selector']
+        self.assertEqual(followup['metrics']['completed_measurements'], 6)
+        self.assertEqual(followup['metrics']['strong_current_recall_at_5'], retrieval_eval.rate(1, 1))
+        self.assertEqual(followup['metrics']['candidate_gold_coverage'], followup['metrics']['recall_at_5'])
+        rows = {row['id']: row for row in followup['results']}
+        for crowded_id, control_id in (('DF01', 'DF03'), ('DF02', 'DF04')):
+            with self.subTest(case=crowded_id):
+                crowded, control = rows[crowded_id], rows[control_id]
+                self.assertEqual(crowded['gold_ids'], control['gold_ids'])
+                self.assertEqual(control['returned_ids'], control['gold_ids'])
+                self.assertEqual(crowded['returned_ids'], [key for key in crowded['gold_ids']
+                                                         if key in crowded['candidate_ids']])
 
     def test_independent_fixture_has_crowded_old_records_and_strong_overlap_negatives(self):
         fixture = json.loads((retrieval_eval.FIXTURES / 'independent.json').read_text(encoding='utf-8'))
