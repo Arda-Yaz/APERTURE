@@ -68,3 +68,11 @@ so the run could not establish model ranking on the available gold records.
 The raw local report has SHA-256
 `c9ebe02152b2abf6fded91206c07c4be53a5ad880c7d0486635ac4b59f361224`
 and records zero isolation violations.
+
+A second run immediately after the [warm CLI evaluation](CLI_REPLY_EVALUATION.md#paired-warm-model-timing)
+used the same command with output `depth-followup-live-warm-retry.json`.
+The five answerable cases again reached the 45-second timeout. DF06
+completed in 21.63 seconds and returned an empty selection. Candidate
+coverage remained 3/5. Both runs leave ranking on answerable cases
+unmeasured. The retry had zero isolation violations and report SHA-256
+`8f1b75d2ec6b0856d8b83b7aecb4e9b23165513ca6dc3ac51c5e76ebc96c79bf`.
