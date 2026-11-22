@@ -19,6 +19,13 @@ GATES = {
     'half_query_overlap': ('query_fraction', 0.5),
 }
 
+CORPUS_BY_GROUP = {
+    'historical': 'baseline',
+    'fresh': 'baseline',
+    'independent': 'independent',
+    'pressure': 'pressure',
+}
+
 
 def tokens(text):
     return set(re.findall(r'\w+', unicodedata.normalize('NFKC', text).casefold()))
@@ -59,18 +66,32 @@ def load_groups(path, required_groups):
 
     rows = []
     for group, paths in report['groups'].items():
-        corpus = report['corpus_by_group'][group]
-        if corpus not in {'evaluations/retrieval/baseline.json', 'evaluations/retrieval/independent.json',
-                          'evaluations/retrieval/pressure.json'}:
+        expected_corpus = CORPUS_BY_GROUP.get(group)
+        corpus = report['corpus_by_group'].get(group)
+        if expected_corpus is None or corpus != f'evaluations/retrieval/{expected_corpus}.json':
             raise ValueError(f'Unexpected corpus in {group}.')
+        fixture_hashes = report.get('fixture_sha256', {})
         fixture = json.loads((ROOT / corpus).read_text(encoding='utf-8'))
-        if canonical_hash(fixture) != report['fixture_sha256'][corpus]:
+        if canonical_hash(fixture) != fixture_hashes.get(corpus):
             raise ValueError(f'Corpus digest mismatch for {group}.')
+        query_fixture = fixture
+        if group == 'fresh':
+            query_path = 'evaluations/retrieval/fresh.json'
+            query_fixture = json.loads((ROOT / query_path).read_text(encoding='utf-8'))
+            if canonical_hash(query_fixture) != fixture_hashes.get(query_path):
+                raise ValueError(f'Query fixture digest mismatch for {group}.')
+        cases = query_fixture['cases']
+        if group == 'historical':
+            cases = [case for case in cases if case['split'] == 'held_out']
+
         records = {record['id']: record for record in fixture['records']}
         rows_by_path = paths['actor_fallback']
-        if rows_by_path['metrics']['completed_measurements'] != len(rows_by_path['results']):
+        results = rows_by_path['results']
+        if rows_by_path['metrics']['completed_measurements'] != len(cases) or len(results) != len(cases):
             raise ValueError(f'Incomplete fallback report for {group}.')
-        for row in rows_by_path['results']:
+        for case, row in zip(cases, results):
+            if any(key not in row or row[key] != value for key, value in case.items()):
+                raise ValueError(f'Fallback row does not match frozen case {case["id"]} in {group}.')
             query = tokens(row['query'])
             returned = row['returned_ids']
             shared = len(query & tokens(records[returned[0]]['content'])) if returned else 0
