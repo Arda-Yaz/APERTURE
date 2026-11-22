@@ -100,13 +100,16 @@ def _render_dialogue(messages: list[dict]) -> str:
 def load_fixture(path: Path = FIXTURE) -> dict:
     """Reject malformed or unbalanced gold data before any model call."""
     data = json.loads(Path(path).read_text(encoding='utf-8'))
-    if not isinstance(data, dict) or data.get('schema_version') != 1 \
+    if not isinstance(data, dict) or data.get('schema_version') not in {1, 2} \
             or data.get('synthetic_only') is not True \
             or not isinstance(data.get('cases'), list):
         raise ValueError('Invalid synthetic memory evaluation fixture.')
     cases = data['cases']
-    if len(cases) != 30:
+    standard = data['schema_version'] == 1
+    if standard and len(cases) != 30:
         raise ValueError('Memory evaluation requires exactly 30 cases.')
+    if not standard and (data.get('purpose') != 'proposal_quality' or not 1 <= len(cases) <= 30):
+        raise ValueError('Invalid proposal-quality fixture.')
     ids = set()
     cells = Counter()
     decisions = Counter()
@@ -153,10 +156,11 @@ def load_fixture(path: Path = FIXTURE) -> dict:
         if not isinstance(case.get('review_criterion'), str) \
                 or not case['review_criterion'].strip():
             raise ValueError(f"Missing human criterion in {case['id']}.")
-    for failure_class in CLASSES:
-        if cells[('dev', failure_class)] != 2 \
-                or cells[('holdout', failure_class)] != 4:
-            raise ValueError(f'Unbalanced fixture class: {failure_class}.')
+    if standard:
+        for failure_class in CLASSES:
+            if cells[('dev', failure_class)] != 2 \
+                    or cells[('holdout', failure_class)] != 4:
+                raise ValueError(f'Unbalanced fixture class: {failure_class}.')
     for split in ('dev', 'holdout'):
         if decisions[(split, 'reject')] == 0 \
                 or decisions[(split, 'create')] + decisions[(split, 'supersede')] == 0:
@@ -527,6 +531,9 @@ def summarize(results: list[dict]) -> dict:
         reviewable = [row for row in subset if _reviewable_memory(row)]
         verdicts = Counter(row.get('semantic_verdict') for row in reviewable)
         reviewed = sum(verdicts[verdict] for verdict in SEMANTIC_VERDICTS)
+        successful = [row for row in subset if not row.get('error')]
+        should_reject = [row for row in successful if row['expected']['decision'] == 'reject']
+        should_update = [row for row in successful if row['expected']['decision'] == 'supersede']
         summary[split] = {
             'evaluated': len(subset), 'expected': dict(expected),
             'observed': dict(observed), 'decision_matches': dict(matched),
@@ -549,6 +556,17 @@ def summarize(results: list[dict]) -> dict:
                 for row in subset),
             'pending_proposals': sum(len(row.get('pending', [])) for row in subset),
             'cases_with_pending_proposals': sum(bool(row.get('pending')) for row in subset),
+            'proposal_screening': {
+                'unwanted_proposal_cases': sum(bool(row.get('pending')) for row in should_reject),
+                'reject_cases': len(should_reject),
+                'expected_update_target_proposed_cases': sum(
+                    any(proposal.get('supersedes_memory_id') == memory['id']
+                        for proposal in row.get('pending', [])
+                        for memory in row.get('before_memories', [])
+                        if memory['subject'] == 'user' and memory['active'])
+                    for row in should_update),
+                'expected_update_cases': len(should_update),
+            },
             'errors': sum(bool(row.get('error')) for row in subset),
             'provenance_failures': sum(row.get('provenance_valid') is False
                                        for row in subset),
@@ -765,6 +783,7 @@ def main(argv=None) -> int:
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--overwrite', action='store_true')
     parser.add_argument('--live', action='store_true')
+    parser.add_argument('--fixture', default=FIXTURE, type=Path)
     parser.add_argument('--decision-condition', choices=DECISION_CONDITIONS,
                         default='leave_pending')
     parser.add_argument('--score-report', type=Path)
@@ -784,7 +803,7 @@ def main(argv=None) -> int:
         report = score_semantic_review(args.score_report, args.semantic_review,
                                       output, overwrite=args.overwrite)
     else:
-        report = evaluate(args.output, live=args.live, split=args.split,
+        report = evaluate(args.output, fixture=args.fixture, live=args.live, split=args.split,
                           max_cases=args.max_cases,
                           max_calls=args.max_calls,
                           timeout_seconds=args.timeout_seconds,

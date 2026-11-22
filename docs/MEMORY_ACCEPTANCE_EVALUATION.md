@@ -155,11 +155,9 @@ Its separate `policy-1-agent-review.json` had SHA-256
 and identified that exact response archive. The original case fixture hash
 appears in the policy comparison above.
 
-The published suite includes nine cases with no text to judge in this replay,
-and independent human review covered zero cases. The actions follow fixture
-labels, and the agent judgments cover wording. The queue counts estimate the
-number of proposals a person would face in this sample. Review time, real
-acceptance rates, and effects on real user memory require human observations.
+The published suite includes nine cases with no text to judge in this replay.
+The actions follow fixture labels, and the archived agent judgments cover
+wording. Queue counts describe this synthetic sample.
 
 ## Independent human review packet
 
@@ -191,6 +189,90 @@ the five packet cases. It reports approval decision counts, fidelity among
 answered verdicts, and median duration among submitted times. The output
 includes the queued report and submitted packet hashes. These results describe
 the reviewed synthetic proposals.
+
+### Completed review and proposal-quality follow-up
+
+The returned independent packet covers 5/5 decisions and 5/5 fidelity
+judgments, with timings for 0/5 cases. The reviewer approved four proposals,
+rejected one, and rated four faithful. The rejected
+`temporal_holdout_conditional_travel` proposal restated an existing preference
+for offline travel notes as a preference for offline notes apps. The user had
+said the old preference still stood and had mentioned an app only as a
+tentative alternative. The archived extraction introduced the app-specific
+wording, the validation pass preserved it, and the synthetic rejection left
+the prior preference active.
+
+The pinned input was `human-review-returned-final.json` with SHA-256
+`c7617abd9d86382514de94200ace944c0f133d48c35e0078a0c73005f1bb79c6`.
+The scored outcome was `human-review-scored-final.json` with SHA-256
+`960039ea6d6296544317d44ad0c474d2731ea12ee5964a3974ffd5ee5eb19f22`
+under `.reliability-tmp/memory-approval-replay/`.
+
+The frozen `evaluations/memory_acceptance/proposal_quality.json` contains
+three development cases and six holdout cases. The holdout covers two
+unchanged preferences with possible future alternatives, two real
+replacements, one established conditional rule, and one unresolved trial.
+Run both source versions with the same fixture, model, and approval policy
+and give each measurement its own output path.
+
+```powershell
+.\.venv\Scripts\python.exe -B tools\memory_acceptance_eval.py --live --fixture evaluations\memory_acceptance\proposal_quality.json --decision-condition fixture --split all --max-cases 9 --max-calls 30 --timeout-seconds 60 --max-seconds 480 --output .reliability-tmp\memory-proposal-quality-after.json
+```
+
+Keep approval enabled. Compare `proposal_screening.unwanted_proposal_cases`
+against `reject_cases`, and `expected_update_target_proposed_cases` against
+`expected_update_cases`. An unwanted proposal counts here even if the later
+fixture decision rejects it and preserves active memory. Assess the fidelity
+of retained proposals against the case criteria. The archived-response
+replay and mocked tests verify decision handling with supplied model output.
+
+The first live pair ran all nine cases with `qwen3.5:4b`, 18 model calls per
+source, and zero case errors. The candidate prompt emphasized tentative
+alternatives and compared duplicate meanings. Both sources still proposed
+memories in 1/1 development rejection cases and 2/2 holdout rejection cases.
+Both targeted 1/1 development replacements and 2/2 holdout replacements
+correctly. The fixture rejected all three unwanted proposals in both runs,
+leaving the old memories active.
+
+The reports are local under `.reliability-tmp/`:
+
+- `memory-proposal-quality-paired-before.json`
+  (`83e9e97c058dc76c633c180c0c2912bbcd6a25578c6aaf92a7a480a0f24b7241`).
+- `memory-proposal-quality-paired-after.json`
+  (`4a692b452b0285a092625d8b85f3ae93cb1e37b579953ea23fa8326fbd6049b1`).
+
+The second validator prompt chooses among keeping the current record, adding
+an independent fact, and replacing a record whose original claim has become
+inaccurate. It was tested first on development cases and then on the six
+frozen holdout cases. All runs used model digest
+`d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`
+and fixture SHA-256
+`bd9c09ba78a2183e4103461f764e74d75098b37504f273e2136c1ba4b7f4f0fa`.
+
+| Measure | Baseline | Second prompt |
+| --- | ---: | ---: |
+| Development cases with unwanted proposals | 1/1 | 0/1 |
+| Holdout cases with unwanted proposals | 2/2 | 2/2 |
+| Holdout rejection cases with a proposed supersession target | 2/2 | 0/2 |
+| Holdout legitimate replacements targeting the correct memory | 2/2 | 2/2 |
+| Holdout seeded rejection cases with the prior memory still active | 2/2 | 2/2 |
+
+Both holdout duplicates remain in the approval queue with the second prompt.
+Their proposed replacements no longer target the old records. The printed-score
+case also drops an invented standing exception. The scoped conditional rule
+and the trial still produced proposals. Both prompt variants were evaluated
+with synthetic fixture decisions. The independent human sample predates them.
+
+The local second-prompt reports are
+`memory-proposal-quality-variant2-dev.json`
+(`1926eced2d682cc75d73258de259ab6401a0eae0d58b789719953dec6e1c3963`,
+6 model calls) and `memory-proposal-quality-variant2-holdout.json`
+(`08745471ca81cc99376f97a11a567824d4230dfd3c6e9157e0ecbbd23624b7b9`,
+12 model calls). Neither report recorded a case error.
+
+The runtime uses the measured prompt for user-only validation. Validation
+with an optional raw self-memory candidate also receives self-memory
+continuity guidance. A mock regression covers this prompt selection.
 
 ## Reading results
 

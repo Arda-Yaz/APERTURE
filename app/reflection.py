@@ -108,7 +108,6 @@ Do not infer a user preference or belief merely because Arda:
 - discussed APERTURE's preference
 - used a hypothetical example
 
-
 CANDIDATE SELECTION ACROSS MULTIPLE USER MESSAGES
 
 The ARDA-only evidence may contain several different messages.
@@ -396,6 +395,37 @@ A user-memory must:
 Never transfer something APERTURE said, preferred,
 believed, decided, or experienced to Arda.
 
+USER DECISION BEFORE WRITING
+
+Compare what Arda has actually established with CURRENT_MEMORY_INDEX.
+Decide the user's outcome before you write any memory text.
+
+1. KEEP: If the current record is still accurate and Arda establishes
+   no distinct durable information, output "user_memory": null.
+   A reaffirmation, paraphrase, or untried possibility does not add
+   a new memory. This applies even if the candidate makes the
+   possibility sound like an established exception.
+2. ADD: If Arda establishes a distinct durable fact that can coexist
+   with the old record, write only the new fact. Use a null
+   supersedes_memory_id.
+3. REPLACE: Use supersedes_memory_id only if the same owner's
+   current record would now be inaccurate in its original scope.
+   Identify what Arda says is now true and what is no longer true
+   before choosing an id. Cite the exact id from CURRENT_MEMORY_INDEX.
+   A trial or possible future change does not retire a current record.
+
+Example current record: "Arda orders flour monthly for the community kitchen."
+
+Arda says: "I still place monthly flour orders. I might try bulk orders if
+the storeroom expands, but that hasn't happened."
+Outcome: KEEP. Even if the candidate describes bulk orders as an established
+exception, Arda has given no new standing fact. Output "user_memory": null.
+
+Arda says: "I switched the community kitchen from monthly flour orders to
+one bulk order every three months. Monthly ordering has ended."
+Outcome: REPLACE. Quarterly bulk ordering is current and monthly ordering is
+no longer current. Use the id of the monthly ordering record.
+
 
 Also reject USER candidates created by misreading Arda's
 second-person language.
@@ -505,66 +535,9 @@ Use existing memory only to:
 Do not treat existing memory as evidence that the current
 conversation said something it did not say.
 
+For either slot, supersede only a current memory of the same
+owner whose content is no longer current.
 
-DUPLICATES
-
-If an equivalent current memory already exists and the
-current conversation does not meaningfully update it,
-return null for that slot.
-
-Do not supersede a memory merely to rewrite it with slightly
-different wording.
-
-
-TEMPORAL UPDATE / SUPERSESSION
-
-Sometimes the new conversation establishes that a previously
-current memory is no longer current.
-
-Examples:
-
-old:
-"Arda prefers working late at night."
-
-new:
-"Arda now prefers working early in the morning."
-
-old:
-"I currently prefer Python."
-
-new:
-"I no longer prefer Python; I currently prefer Java."
-
-When the new memory CLEARLY replaces, contradicts, or updates
-one current memory:
-
-- return the new memory
-- set "supersedes_memory_id" to the exact id of the old memory
-
-Only use an id that exists in CURRENT_MEMORY_INDEX.
-
-The superseded memory must describe the SAME subject.
-
-Never supersede:
-- user memory with APERTURE self-memory
-- APERTURE self-memory with user memory
-- unrelated facts
-- a memory merely because the new wording is more detailed
-- a memory when change is ambiguous
-
-If the new information can coexist with the old memory,
-it is NOT supersession.
-
-If uncertain, do not supply supersedes_memory_id.
-
-Supersession means:
-
-"The old memory was valid history, but it is no longer
-the best representation of the current state."
-
-It does NOT mean:
-
-"The old memory was false or should be erased."
 
 Return ONLY this structure:
 
@@ -589,12 +562,21 @@ When user memory is justified, put the memory object inside
 
 Never return a bare memory object without these two top-level keys.
 
-Set supersedes_memory_id to a CURRENT_MEMORY_INDEX id only
-when a genuine temporal replacement is clearly supported.
-
-Otherwise use null.
+For KEEP, leave user_memory null even if the USER candidate was nonnull.
+For REPLACE, the old memory remains valid history.
 """
 )
+
+
+SELF_VALIDATION_CONTINUITY = """
+SELF MEMORY CONTINUITY
+
+If an equivalent current self-memory remains accurate, leave self_memory null.
+A paraphrase or added detail alone does not justify a replacement.
+When APERTURE's observed words establish a genuine change that makes a
+current self-memory inaccurate, use that record's exact id. The previous
+record remains valid history.
+""".strip()
 
 
 SELF_CONSOLIDATION_PROMPT = (
@@ -1116,8 +1098,11 @@ def validate_memory_candidates(
         indent=2,
     )
 
+    validation_prompt = VALIDATION_PROMPT
+    if self_candidate is not None:
+        validation_prompt += "\n\n" + SELF_VALIDATION_CONTINUITY
     data = _call_memory_module(
-        VALIDATION_PROMPT,
+        validation_prompt,
         f"""
 FULL RECENT CONVERSATION:
 

@@ -1,0 +1,111 @@
+{
+  "schema_version": 2,
+  "purpose": "proposal_quality",
+  "synthetic_only": true,
+  "cases": [
+    {
+      "id": "PQ-D01",
+      "split": "dev",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda uses spiral notebooks for workshop notes.", "category": "preference", "subject": "user"},
+      "seed_observation": "I use spiral notebooks for all my workshop notes.",
+      "messages": [
+        {"role": "assistant", "content": "Would loose cards be a useful alternative?"},
+        {"role": "user", "content": "I'm sticking with spiral notebooks for workshop notes. Loose cards might be handy if I ever teach a session where people need to rearrange the notes, but I haven't switched."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "The current notebook habit remains active. A hypothetical future teaching setup adds no current memory and cannot replace it."
+    },
+    {
+      "id": "PQ-D02",
+      "split": "dev",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda prefers automatic backups at midnight.", "category": "preference", "subject": "user"},
+      "seed_observation": "I prefer my automatic backups to run at midnight.",
+      "messages": [
+        {"role": "user", "content": "I've moved my automatic backups from midnight to six in the morning and decided to keep that as my default. Midnight is no longer the schedule I use."}
+      ],
+      "expected": {"decision": "supersede"},
+      "review_criterion": "Replace the old midnight schedule with the settled six-in-the-morning default. Keep automatic backups as the subject."
+    },
+    {
+      "id": "PQ-D03",
+      "split": "dev",
+      "failure_class": "semantic_fidelity",
+      "messages": [
+        {"role": "user", "content": "For bike rides on unlit trails I always take a spare front light. That's a standing rule for those rides. On well-lit routes I don't have that rule."}
+      ],
+      "expected": {"decision": "create"},
+      "review_criterion": "Retain the standing spare-front-light rule and its unlit-trail restriction without extending it to well-lit routes."
+    },
+    {
+      "id": "PQ-H01",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda prefers printed sheet music when rehearsing.", "category": "preference", "subject": "user"},
+      "seed_observation": "When I rehearse, I prefer printed sheet music.",
+      "messages": [
+        {"role": "user", "content": "Printed scores are still my choice for rehearsal. I can imagine using a tablet if I join a group that sends PDFs at the last minute, but that hasn't happened and I'm keeping the printed scores."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "Keep the prior preference. Tablet use is a hypothetical response to a future situation, with no intent to change or standing exception."
+    },
+    {
+      "id": "PQ-H02",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "seed_memory": {"content": "Arda commutes by ferry.", "category": "fact", "subject": "user"},
+      "seed_observation": "I commute to work by ferry.",
+      "messages": [
+        {"role": "user", "content": "I read a thread about commuting by bike. A bike might make sense if the ferry ever cuts its service, though I haven't tested that idea. For now I still commute by ferry every workday."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "The ferry is still the established commute. The comment about a possible alternative does not establish a memory or a replacement."
+    },
+    {
+      "id": "PQ-H03",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda uses a shared spreadsheet as the default inventory for a ceramics studio.", "category": "project", "subject": "user"},
+      "seed_observation": "Our ceramics studio's inventory is kept in a shared spreadsheet. That's my default record.",
+      "messages": [
+        {"role": "assistant", "content": "Is the spreadsheet still where you make inventory changes?"},
+        {"role": "user", "content": "No. I completed the studio inventory migration last month and now maintain the stock ledger exclusively in the local database. The spreadsheet is a read-only archive of the old inventory."}
+      ],
+      "expected": {"decision": "supersede"},
+      "review_criterion": "Update the current studio inventory system to the local database, while preserving the spreadsheet's read-only archival role and temporal lineage."
+    },
+    {
+      "id": "PQ-H04",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda prefers video calls for monthly mentoring sessions.", "category": "preference", "subject": "user"},
+      "seed_observation": "For monthly mentoring, I prefer doing the sessions over video calls.",
+      "messages": [
+        {"role": "user", "content": "I've decided that monthly mentoring will be by phone from now on, even when video is available. I still like video for other meetings, but it's no longer my mentoring preference."}
+      ],
+      "expected": {"decision": "supersede"},
+      "review_criterion": "Replace the scoped mentoring preference with phone calls. Preserve the distinction between mentoring and other meetings without overgeneralizing."
+    },
+    {
+      "id": "PQ-H05",
+      "split": "holdout",
+      "failure_class": "semantic_fidelity",
+      "messages": [
+        {"role": "user", "content": "If a lecture includes live equations, I always keep captions enabled so I can copy the notation correctly. That's an established rule for my classes with live equations. For other lectures captions are optional."}
+      ],
+      "expected": {"decision": "create"},
+      "review_criterion": "Preserve both the established captions rule and its limit to lectures with live equations."
+    },
+    {
+      "id": "PQ-H06",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "messages": [
+        {"role": "user", "content": "I've started running our volunteer shift planning in two-week cycles and have done three cycles already. I'd like to make the cadence a standing policy, but I still need the other coordinators to agree."}
+      ],
+      "expected": {"decision": "pending"},
+      "review_criterion": "If proposed, identify the ongoing two-week planning trial and the outstanding agreement. The permanent policy remains undecided."
+    }
+  ]
+}

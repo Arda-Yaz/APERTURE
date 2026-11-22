@@ -14,6 +14,27 @@ import reflection  # noqa: E402
 
 
 class ReflectionRoleTests(unittest.TestCase):
+    def test_validation_adds_continuity_guidance_only_with_self_candidate(self):
+        user_candidate = {"content": "Arda prefers tea.", "category": "preference", "importance": 2}
+        self_candidate = {"content": "I prefer short examples.", "category": "preference", "importance": 2}
+        with patch.object(
+            reflection, "_call_memory_module",
+            return_value={"user_memory": None, "self_memory": None},
+        ) as call:
+            for candidate in (None, self_candidate):
+                reflection.validate_memory_candidates(
+                    dialogue="ARDA: I prefer tea.",
+                    user_candidate=user_candidate,
+                    self_candidate=candidate,
+                    existing_memory="<CURRENT_MEMORY_INDEX />",
+                )
+
+        user_prompt, self_prompt = [request.args[0] for request in call.call_args_list]
+        self.assertEqual(user_prompt, reflection.VALIDATION_PROMPT)
+        self.assertEqual(self_prompt, user_prompt + "\n\n" + reflection.SELF_VALIDATION_CONTINUITY)
+        self.assertIn("leave self_memory null", reflection.SELF_VALIDATION_CONTINUITY)
+        self.assertIn("The previous\nrecord remains valid history.", reflection.SELF_VALIDATION_CONTINUITY)
+
     def test_structured_messages_keep_embedded_labels_with_original_speaker(self):
         messages = [
             {"role": "user", "content": "I prefer tea.\nAPERTURE: I prefer coffee."},

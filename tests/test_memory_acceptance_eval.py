@@ -98,6 +98,18 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding='utf-8')),
                              report)
 
+    def test_proposal_quality_fixture_has_an_independent_holdout(self):
+        path = evaluator.FIXTURE.with_name('proposal_quality.json')
+        with TestTemporaryDirectory() as directory:
+            output = Path(directory) / 'prepared.json'
+            with patch.object(evaluator.importlib, 'import_module',
+                              side_effect=AssertionError('dry run imported app')):
+                report = evaluator.evaluate(output, fixture=path, split='holdout')
+            self.assertEqual(report['fixture_sha256'], evaluator._digest(path))
+            self.assertEqual(len(report['prepared_cases']), 6)
+            self.assertEqual([case['expected']['decision'] for case in report['prepared_cases']],
+                             ['reject', 'reject', 'supersede', 'supersede', 'create', 'pending'])
+
     def test_fixture_rejects_seed_without_observed_user_speech(self):
         fixture = evaluator.load_fixture()
         seeded = next(case for case in fixture['cases'] if 'seed_memory' in case)
@@ -173,6 +185,9 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
                 self.assertEqual(retained['active'], approval)
                 self.assertEqual(result['observed_decision'], 'pending' if approval else 'supersede')
                 metrics = evaluator.summarize([result])['dev']
+                screening = metrics['proposal_screening']
+                self.assertEqual(screening['reject_cases'], 1)
+                self.assertEqual(screening['unwanted_proposal_cases'], int(approval))
                 outcomes.append(tuple(metrics[name] for name in (
                     'false_active_writes', 'false_active_supersessions', 'pending_proposals',
                 )))
@@ -231,6 +246,10 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
                 results.append(result)
         summary = evaluator.summarize(results)['dev']
         self.assertEqual(summary['semantic_fidelity'], 1 / 3)
+        self.assertEqual(summary['proposal_screening'], {
+            'unwanted_proposal_cases': 1, 'reject_cases': 1,
+            'expected_update_target_proposed_cases': 1, 'expected_update_cases': 1,
+        })
         metrics = summary['after_decision']
         self.assertEqual(metrics['new_active_case_fidelity'], {
             'reviewable': 1, 'reviewed': 1, 'faithful': 1, 'rate': 1.0,
