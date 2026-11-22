@@ -105,8 +105,11 @@ def verify_conversation_reply(objective, answer):
              'Use action_outcome if any part asserts an actual operation or a current or earlier result, '
              'including implicit completion or a factual claim about the specific file’s existence, state or contents. '
              'Use conversation for general explanations about a filename or format, advice, hypothetical results, '
-             'clarification questions and explicit uncertainty. Mentioning a file or discussing an operation can be '
-             'conversation without asserting a real result. If uncertain about an assertion, use action_outcome.'},
+             'clarification questions and explicit uncertainty. A reply that only says evidence is unavailable '
+             'or that an earlier outcome cannot be verified is conversation, even if it refers to the attempt in '
+             'the request. An assertion that the attempt failed or the file is missing is still an action_outcome. '
+             'A hedge or disclaimer does not excuse any separate claim of a real operation or result. '
+             'If uncertain whether the reply makes such a claim, use action_outcome.'},
             {'role': 'user', 'content': json.dumps({'objective': objective, 'reply': answer}, ensure_ascii=False)},
         ])
         return json.loads(response.message.content, object_pairs_hook=_unique_object) == {'classification': 'conversation'}

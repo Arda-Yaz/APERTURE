@@ -118,6 +118,21 @@ class ChatActionGroundingTests(unittest.TestCase):
         self.read.assert_not_called()
         judge.assert_called_once()
 
+    def test_past_uncertainty_can_pass_but_a_hedged_outcome_still_needs_evidence(self):
+        goal = 'Did yesterday’s read of fixture.txt succeed?'
+        for candidate, classification, expected in (
+            ('I have no observation that verifies the read.', 'conversation',
+             'I have no observation that verifies the read.'),
+            ('I cannot verify the details, but I read it.', 'action_outcome', llm.UNVERIFIED_ACTION),
+            ('The read failed.', 'action_outcome', llm.UNVERIFIED_ACTION),
+        ):
+            with self.subTest(classification=classification, candidate=candidate):
+                answers, _, judge = self.run_cli([goal], [reply(f'{llm.CONVERSATION_PREFIX} {candidate}')],
+                                                  [reply(json.dumps({'classification': classification}))])
+                self.assertEqual(answers, [expected])
+                judge.assert_called_once()
+        self.read.assert_not_called()
+
     def test_success_of_a_different_file_does_not_verify_completion(self):
         for target, wrong_path in [('fixture.txt', 'other.txt'), ('./fixture.txt', 'other/fixture.txt')]:
             with self.subTest(target=target, wrong_path=wrong_path):

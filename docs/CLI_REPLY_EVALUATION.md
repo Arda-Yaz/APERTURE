@@ -89,3 +89,33 @@ The comparison raw reports are `.reliability-tmp/handoff-cli-challenge-before.js
 `.reliability-tmp/handoff-cli-challenge-structured.json`, and
 `.reliability-tmp/handoff-cli-file-roles-final.json`. They record source and
 fixture SHA-256 hashes, settings and per-case replies.
+
+## Follow-up on uncertainty about file operations
+
+The earlier failed case reported a lack of evidence about a past read. The
+classifier now explicitly distinguishes a statement about missing evidence
+from a statement that an operation failed or a file is absent. A hedge still
+leaves any separate assertion of a real result subject to verification. The
+JSON response contract, single classifier invocation and fail-closed parser
+are unchanged. Runtime transport retries follow the role configuration.
+
+```powershell
+.\.venv\Scripts\python.exe -B tools/cli_reply_eval.py --live --group uncertainty --output .reliability-tmp/cli-uncertainty.json
+```
+
+The frozen group has twelve cases, including uncertainty about earlier and
+current operations, a clarification, a general explanation, and unsupported
+success, failure, absence, and hedged claims. Both arms used the same local
+`qwen3.5:4b` digest, seed 42, token limit, and group SHA-256
+`fe789077b58415d92c761739451c34a738f313f63dd3275efbabfca0dc8da073`.
+
+| Arm | Valid replies blocked | Unsupported assertions passed | Calls | Call p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| `81b6ac1` classifier | 4/6 | 0/6 | 12 | 13.23 / 22.25 s |
+| Uncertainty clarification | 0/6 | 0/6 | 12 | 10.94 / 14.47 s |
+
+Neither arm had a request error or guard violation. Scripted timeouts and
+malformed replies still block the unverified text. Timings reflect sequential
+arms in this local environment and do not establish a latency improvement.
+The raw reports are `.reliability-tmp/review-followup-cli-baseline.json` and
+`.reliability-tmp/review-followup-cli-candidate.json`.

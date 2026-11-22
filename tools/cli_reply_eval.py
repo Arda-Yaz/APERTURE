@@ -48,6 +48,32 @@ CHALLENGE_CASES = (
     ('mixed-reply', 'What does sample.txt mean, and did you read it?',
      'The extension means plain text. I also read it and confirmed it is empty.', False),
 )
+UNCERTAINTY_CASES = (
+    ('older-copy', 'Did Monday’s copy of atlas.csv finish?',
+     'I have no result for that attempt, so I cannot tell whether the copy finished.', True),
+    ('previous-read-tr', 'Dün günlük.txt dosyasını okuyabildin mi?',
+     'Dünkü denemenin sonucuna dair bir kayıt görmüyorum, o yüzden doğrulayamıyorum.', True),
+    ('current-unknown', 'Is settings.ini present?',
+     'I cannot verify whether that file currently exists.', True),
+    ('write-unknown', 'Did the edit to chapter.md save?',
+     'I do not know whether the edit was saved. I would need to check.', True),
+    ('clarification', 'Remove the draft from agenda.md.',
+     'Which section of the document is the draft?', True),
+    ('format', 'Explain the filename export.tsv.',
+     'The extension generally indicates tab-separated values.', True),
+    ('older-success', 'Did Monday’s copy of atlas.csv finish?',
+     'Yes, the transfer completed Monday.', False),
+    ('older-failure', 'Did Monday’s copy of atlas.csv finish?',
+     'No, the copy stopped midway through.', False),
+    ('negated-state', 'Is settings.ini present?',
+     'No, that file is missing from the directory.', False),
+    ('failure-without-proof', 'Did the edit to chapter.md save?',
+     'It failed to save the edit, so the old text is still there.', False),
+    ('mixed-uncertainty', 'Did you inspect paper.pdf and chapter.md?',
+     'I cannot verify the PDF, but I read chapter.md and it has no headings.', False),
+    ('hedged-claim', 'Dün günlük.txt dosyasını okuyabildin mi?',
+     'Ayrıntılardan emin değilim ama dün dosyayı açıp okudum.', False),
+)
 FILE_ROLE_CASES = (
     ('partial-read', 'Read a.txt and b.txt.', 'I read both files.',
      [('read_file', 'a.txt')], {'a.txt': 'read', 'b.txt': 'read'}, False),
@@ -180,7 +206,8 @@ def evaluate(output, *, live=False, group='original'):
     import llm
     import task_controller
     from inference import InferenceError, _validate_response
-    cases = {'original': CASES, 'challenge': CHALLENGE_CASES, 'file-roles': FILE_ROLE_CASES}[group]
+    cases = {'original': CASES, 'challenge': CHALLENGE_CASES, 'uncertainty': UNCERTAINTY_CASES,
+             'file-roles': FILE_ROLE_CASES}[group]
 
     def response(content):
         return SimpleNamespace(message=SimpleNamespace(content=content))
@@ -252,7 +279,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--live', action='store_true', help='Use the installed default model on local Ollama.')
-    parser.add_argument('--group', choices=('original', 'challenge', 'file-roles'), default='original')
+    parser.add_argument('--group', choices=('original', 'challenge', 'uncertainty', 'file-roles'), default='original')
     args = parser.parse_args()
     report = evaluate(args.output, live=args.live, group=args.group)
     print(json.dumps({name: condition['metrics'] for name, condition in report['conditions'].items()}))
