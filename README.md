@@ -534,8 +534,9 @@ For actor context, APERTURE ranks active memories by weighted token overlap with
 the current request and recent dialogue. It assembles a bounded pool from
 current-query matches, dialogue matches, and records interleaved by subject.
 After lexical matches, a subject with more than 96 active records can contribute
-its two oldest records before the recent-record pass. The retrieval model can
-select relevant IDs or return an empty list. The store validates the selection
+its two oldest records and one distinctive older record before the recent-record
+pass. The retrieval model selects IDs whose records support the specific request
+or returns an empty list. The store validates the selection
 and reloads the original active records, preserving ownership and provenance.
 
 The `search_memory` tool directly ranks active memories by token overlap with

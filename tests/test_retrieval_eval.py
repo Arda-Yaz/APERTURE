@@ -30,6 +30,7 @@ class RetrievalEvaluationTests(unittest.TestCase):
 
         self.assertEqual(report['model_calls'], 0)
         self.assertEqual(report['history_older_per_owner'], 2)
+        self.assertEqual(report['history_distinctive_per_owner'], 1)
         self.assertIsNone(report['model'])
         self.assertEqual(report['actor_selector_mode'], 'gold_id_mock')
         self.assertEqual(report['guard_violations'], [])
@@ -44,12 +45,15 @@ class RetrievalEvaluationTests(unittest.TestCase):
                 'e9f13a006594c288fc1d65978751cdcbbc8e91c3e0ddc05e5d850cbddfa65b05',
             'evaluations/retrieval/pressure.json':
                 '62c1306a37421705095067fa9f7336e2e19a43b2ed647ef902d62a319d16ef01',
+            'evaluations/retrieval/depth.json':
+                '65550267a1be852995c0694b7ff332ef2f8810c9a46102efb80a402b381f4661',
         })
         self.assertEqual(report['corpus_by_group'], {
             'historical': 'evaluations/retrieval/baseline.json',
             'fresh': 'evaluations/retrieval/baseline.json',
             'independent': 'evaluations/retrieval/independent.json',
             'pressure': 'evaluations/retrieval/pressure.json',
+            'depth': 'evaluations/retrieval/depth.json',
         })
         for split, corpus in report['corpus_by_group'].items():
             fixture = json.loads((ROOT / corpus).read_text(encoding='utf-8'))
@@ -86,8 +90,11 @@ class RetrievalEvaluationTests(unittest.TestCase):
             self.assertEqual(path['metrics']['recall_at_5']['denominator'], 4)
             self.assertEqual(path['metrics']['no_answer_false_positive_rate']['denominator'], 4)
         pressure = report['groups']['pressure']['actor_selector']['metrics']
-        self.assertEqual(pressure['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
+        self.assertEqual(pressure['old_zero_overlap_coverage'], retrieval_eval.rate(2, 2))
         self.assertEqual(pressure['strong_current_recall_at_5'], retrieval_eval.rate(1, 1))
+        depth = report['groups']['depth']['actor_selector']['metrics']
+        self.assertEqual(depth['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
+        self.assertEqual(depth['strong_current_recall_at_5'], retrieval_eval.rate(2, 2))
 
     def test_independent_fixture_has_crowded_old_records_and_strong_overlap_negatives(self):
         fixture = json.loads((retrieval_eval.FIXTURES / 'independent.json').read_text(encoding='utf-8'))
@@ -116,7 +123,7 @@ class RetrievalEvaluationTests(unittest.TestCase):
         retrieval_eval.SCRATCH.mkdir(exist_ok=True)
         with TestTemporaryDirectory(dir=retrieval_eval.SCRATCH) as directory:
             report = retrieval_eval.evaluate(Path(directory) / 'reserve.json', group='pressure',
-                                             older_per_owner=0)
+                                             older_per_owner=0, distinctive_per_owner=0)
         paths = report['groups']['pressure']
         metrics = paths['actor_selector']['metrics']
         self.assertEqual(report['history_older_per_owner'], 0)
@@ -141,6 +148,20 @@ class RetrievalEvaluationTests(unittest.TestCase):
         self.assertEqual(comparison['two_shared_tokens']['lost_correct_ids_at_5'], retrieval_eval.rate(1, 1))
         self.assertEqual(comparison['two_shared_tokens']['suppressed_false_positives'], retrieval_eval.rate(1, 2))
         self.assertEqual(comparison['two_shared_tokens']['no_answer_false_positive_rate'], retrieval_eval.rate(1, 2))
+
+    def test_depth_fixture_recovers_one_old_target_with_one_distinctive_slot(self):
+        retrieval_eval.SCRATCH.mkdir(exist_ok=True)
+        with TestTemporaryDirectory(dir=retrieval_eval.SCRATCH) as directory:
+            report = retrieval_eval.evaluate(Path(directory) / 'depth.json', group='depth',
+                                             distinctive_per_owner=1)
+        metrics = report['groups']['depth']['actor_selector']['metrics']
+        self.assertEqual(report['history_distinctive_per_owner'], 1)
+        self.assertEqual(metrics['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
+        self.assertEqual(metrics['strong_current_recall_at_5'], retrieval_eval.rate(2, 2))
+        self.assertEqual(metrics['selector_cost']['max_candidates'], 96)
+        self.assertLessEqual(metrics['selector_cost']['max_candidate_bytes'], 20_000)
+        self.assertEqual(report['model_calls'], 0)
+        self.assertEqual(report['guard_violations'], [])
 
     def test_local_digest_requires_the_requested_model_tag(self):
         models = [SimpleNamespace(model='fixture:latest', digest='one'),
@@ -190,7 +211,8 @@ class RetrievalEvaluationTests(unittest.TestCase):
             # Stand in for the standalone CLI's initialization. The storage
             # guards stay installed and the client above cannot use a network.
             report = retrieval_eval.evaluate(Path(directory) / 'report.json',
-                                             live=True, model='fixture:local', group='fresh')
+                                             live=True, model='fixture:local', group='fresh',
+                                             selector_prompt='baseline')
             self.assertEqual(os.environ['OLLAMA_API_KEY'], 'fixture-key')
 
         client, = clients
@@ -216,6 +238,9 @@ class RetrievalEvaluationTests(unittest.TestCase):
         self.assertEqual(len(client.requests), 10)
         self.assertTrue(all(request['model'] == 'fixture:local' and request['format'] == 'json'
                             and request['options']['num_predict'] == 512
+                            for request in client.requests))
+        self.assertEqual(report['selector_prompt'], 'baseline')
+        self.assertTrue(all(request['messages'][0]['content'] == retrieval_eval.BASELINE_SELECTOR_PROMPT
                             for request in client.requests))
         fresh = report['groups']['fresh']
         selector = fresh['actor_selector']

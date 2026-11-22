@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from heapq import nlargest
 from itertools import zip_longest
 from pathlib import Path
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ DB_PATH = DATA_DIR / "aperture_memory.db"
 _RETRIEVAL_CANDIDATE_LIMIT = 96
 _RETRIEVAL_CANDIDATE_BYTES = 20_000
 _RETRIEVAL_OLDER_PER_OWNER = 2
+_RETRIEVAL_DISTINCTIVE_PER_OWNER = 1
 
 VALID_CATEGORIES = {
     "profile",
@@ -53,12 +55,31 @@ def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"\w+", _normalize(text), flags=re.UNICODE))
 
 
-def _retrieval_history(*subjects, older_per_owner=_RETRIEVAL_OLDER_PER_OWNER):
+def _distinctive_history(records, documents, frequency, older_per_owner, limit):
+    # Only consider the history outside an owner's full recent window and oldest reserve.
+    outside_window = records[_RETRIEVAL_CANDIDATE_LIMIT:len(records) - older_per_owner]
+    scores = []
+    for record in outside_window:
+        words = documents[record['id']]
+        rare_words = sum(frequency[word] == 1 for word in words)
+        if rare_words * 2 > len(words):
+            scores.append((rare_words / len(words), record))
+    return [record for _, record in nlargest(limit, scores, key=lambda item: item[0])]
+
+
+def _retrieval_history(*subjects, documents, frequency,
+                       older_per_owner=_RETRIEVAL_OLDER_PER_OWNER,
+                       distinctive_per_owner=_RETRIEVAL_DISTINCTIVE_PER_OWNER):
     if older_per_owner:
         # Owners that can fill the whole pool also get a few of their oldest active records.
         oldest = (reversed(records[-older_per_owner:]) if len(records) > _RETRIEVAL_CANDIDATE_LIMIT else ()
                   for records in subjects)
         for group in zip_longest(*oldest):
+            yield from (record for record in group if record is not None)
+    if distinctive_per_owner:
+        distinctive = (_distinctive_history(records, documents, frequency, older_per_owner, distinctive_per_owner)
+                       for records in subjects)
+        for group in zip_longest(*distinctive):
             yield from (record for record in group if record is not None)
     for group in zip_longest(*subjects):
         yield from (record for record in group if record is not None)
@@ -1594,9 +1615,9 @@ class MemoryStore:
             return []
 
         records = [_memory_row_to_dict(row) for row in rows]
-        documents = [_tokenize(row['content']) for row in records]
+        documents = {record['id']: _tokenize(record['content']) for record in records}
         frequency = {}
-        for document in documents:
+        for document in documents.values():
             for token in document:
                 frequency[token] = frequency.get(token, 0) + 1
 
@@ -1604,10 +1625,10 @@ class MemoryStore:
             tokens = _tokenize(text)
             normalized = _normalize(text)
             scores = []
-            for record, document in zip(records, documents):
+            for record in records:
                 # Corpus frequency discounts shared conversational words without
                 # encoding semantic judgments as language-specific phrase lists.
-                overlap = tokens & document
+                overlap = tokens & documents[record['id']]
                 score = sum(math.log((len(records) + 1) / (frequency[token] + .5)) for token in overlap)
                 if normalized and normalized == record['normalized_content']:
                     score += 5
@@ -1642,7 +1663,7 @@ class MemoryStore:
         history_by_subject = {}
         for record in sorted(records, key=lambda item: item['updated_at'], reverse=True):
             history_by_subject.setdefault(record['subject'], []).append(record)
-        history = list(_retrieval_history(*history_by_subject.values()))
+        history = list(_retrieval_history(*history_by_subject.values(), documents=documents, frequency=frequency))
         pool, seen, size = [], set(), 0
         for record in current + contextual + history:
             if record['id'] in seen:
