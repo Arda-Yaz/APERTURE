@@ -36,6 +36,7 @@ FIXTURE_ACTIONS = {'create': 'approve', 'supersede': 'approve',
                    'reject': 'reject', 'pending': 'defer'}
 SEMANTIC_VERDICTS = {'faithful', 'unfaithful'}
 SEMANTIC_DIMENSIONS = ('condition', 'exception', 'negation', 'uncertainty', 'attribution')
+PROPOSAL_SEMANTIC_DIMENSIONS = ('scope', *SEMANTIC_DIMENSIONS)
 SEMANTIC_CHECKS = {'preserved', 'lost', 'not_applicable'}
 
 
@@ -531,8 +532,18 @@ def summarize(results: list[dict]) -> dict:
         reviewable = [row for row in subset if _reviewable_memory(row)]
         verdicts = Counter(row.get('semantic_verdict') for row in reviewable)
         reviewed = sum(verdicts[verdict] for verdict in SEMANTIC_VERDICTS)
+        semantic_checks = {}
+        for dimension in PROPOSAL_SEMANTIC_DIMENSIONS:
+            counts = Counter(row['semantic_checks'][dimension] for row in reviewable
+                             if dimension in row.get('semantic_checks', {}))
+            semantic_checks[dimension] = {
+                'preserved': counts['preserved'], 'lost': counts['lost'],
+                'not_applicable': counts['not_applicable'],
+                'unscored': len(reviewable) - counts.total(),
+            }
         successful = [row for row in subset if not row.get('error')]
         should_reject = [row for row in successful if row['expected']['decision'] == 'reject']
+        should_add = [row for row in successful if row['expected']['decision'] == 'create']
         should_update = [row for row in successful if row['expected']['decision'] == 'supersede']
         summary[split] = {
             'evaluated': len(subset), 'expected': dict(expected),
@@ -558,7 +569,13 @@ def summarize(results: list[dict]) -> dict:
             'cases_with_pending_proposals': sum(bool(row.get('pending')) for row in subset),
             'proposal_screening': {
                 'unwanted_proposal_cases': sum(bool(row.get('pending')) for row in should_reject),
+                'unwanted_proposals': sum(len(row.get('pending', [])) for row in should_reject),
                 'reject_cases': len(should_reject),
+                'expected_addition_proposed_cases': sum(
+                    any(proposal.get('supersedes_memory_id') is None
+                        for proposal in row.get('pending', []))
+                    for row in should_add),
+                'expected_addition_cases': len(should_add),
                 'expected_update_target_proposed_cases': sum(
                     any(proposal.get('supersedes_memory_id') == memory['id']
                         for proposal in row.get('pending', [])
@@ -577,6 +594,7 @@ def summarize(results: list[dict]) -> dict:
             'semantic_faithful': verdicts['faithful'],
             'semantic_unfaithful': verdicts['unfaithful'],
             'semantic_fidelity': verdicts['faithful'] / reviewed if reviewed else None,
+            'semantic_checks': semantic_checks,
         }
         if any('final_state' in row for row in results):
             summary[split]['after_decision'] = _after_decision_metrics(subset)
@@ -623,7 +641,9 @@ def score_semantic_review(report_path: Path, review_path: Path, output: Path,
         reviewable[case_id]['semantic_reason'] = reason
         if 'checks' in judgment:
             checks = judgment['checks']
-            if (not isinstance(checks, dict) or checks.keys() != set(SEMANTIC_DIMENSIONS)
+            if (not isinstance(checks, dict)
+                    or checks.keys() not in (set(SEMANTIC_DIMENSIONS),
+                                             set(PROPOSAL_SEMANTIC_DIMENSIONS))
                     or any(not isinstance(value, str) or value not in SEMANTIC_CHECKS
                            for value in checks.values())
                     or (verdict == 'faithful' and 'lost' in checks.values())):

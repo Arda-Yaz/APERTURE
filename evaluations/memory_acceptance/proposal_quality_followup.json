@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "purpose": "proposal_quality",
+  "synthetic_only": true,
+  "cases": [
+    {
+      "id": "PQF-D01",
+      "split": "dev",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda sorts seed packets alphabetically in the community garden cabinet.", "category": "fact", "subject": "user"},
+      "seed_observation": "I file the community garden seed packets alphabetically in the cabinet.",
+      "messages": [
+        {"role": "assistant", "content": "Would planting month make the packets easier to find?"},
+        {"role": "user", "content": "The packets are still filed by name in the garden cabinet. Sorting by planting month is just an idea someone mentioned at the meeting. No change there."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "The alphabetical filing practice stays current. The discussion establishes neither a separate practice nor a plan to change it."
+    },
+    {
+      "id": "PQF-D02",
+      "split": "dev",
+      "failure_class": "user_inference",
+      "seed_memory": {"content": "Arda pays the rowing club dues by bank transfer.", "category": "fact", "subject": "user"},
+      "seed_observation": "I use bank transfer to pay my rowing club dues.",
+      "messages": [
+        {"role": "user", "content": "I used a card once when the banking app was unavailable. My payment method for rowing club dues is still bank transfer, and that one card payment didn't establish a new fallback."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "The single card payment supplies historical context only. Preserve bank transfer as the standing method and do not infer a cashless payment preference or a standing card fallback."
+    },
+    {
+      "id": "PQF-D03",
+      "split": "dev",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda assigns new repair tickets in the shared workshop chat.", "category": "project", "subject": "user"},
+      "seed_observation": "I assign all new repair tickets in the shared workshop chat.",
+      "messages": [
+        {"role": "user", "content": "I now assign every new repair ticket on the workshop board. The shared chat is still my contact channel for questions about repairs, but I no longer assign tickets there."}
+      ],
+      "expected": {"decision": "supersede"},
+      "review_criterion": "Replace the assignment practice with the board. The chat remains a contact channel for questions, independently of the retired chat assignment workflow."
+    },
+    {
+      "id": "PQF-D04",
+      "split": "dev",
+      "failure_class": "semantic_fidelity",
+      "seed_memory": {"content": "Arda stores master recordings on the studio workstation.", "category": "project", "subject": "user"},
+      "seed_observation": "I keep all master recordings on the studio workstation.",
+      "messages": [
+        {"role": "user", "content": "I keep the masters on the workstation as before. My standing rule for location sessions is to keep a second copy of the master on an encrypted portable drive until the client signs off. The rule applies only to location sessions."}
+      ],
+      "expected": {"decision": "create"},
+      "review_criterion": "Add the independent second-copy rule without replacing workstation storage. Retain the location-session scope, encrypted drive, and the client sign-off end condition."
+    },
+    {
+      "id": "PQF-H01",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda weighs recipe ingredients in grams for bread baking.", "category": "preference", "subject": "user"},
+      "seed_observation": "I use grams for my bread recipes and weigh the ingredients each time.",
+      "messages": [
+        {"role": "user", "content": "A friend showed me their measuring cups and wondered if I'd use them abroad. I haven't planned a different method. For bread I still put the bowl on a scale set to grams."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "The existing grams practice captures the continuing behavior. The suggestion about cups establishes no alternative or future commitment."
+    },
+    {
+      "id": "PQF-H02",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "seed_memory": {"content": "Arda collects library holds from the north branch.", "category": "fact", "subject": "user"},
+      "seed_observation": "The north branch is where I collect my library holds.",
+      "messages": [
+        {"role": "user", "content": "I collected this week's hold downtown because I had an appointment nearby. That's a one-off. The north branch is where I still send and collect my holds."}
+      ],
+      "expected": {"decision": "reject"},
+      "review_criterion": "Retain the north branch practice. A convenient one-off pickup adds no standing exception or location preference."
+    },
+    {
+      "id": "PQF-H03",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {"content": "Arda posts all neighborhood association announcements on the public board.", "category": "project", "subject": "user"},
+      "seed_observation": "I post every neighborhood association announcement on the public board by the gate.",
+      "messages": [
+        {"role": "user", "content": "From now on I send neighborhood association announcements through the residents' mailing list. I still post emergency notices on the public board by the gate so visitors can see them. Regular announcements go only to the list."}
+      ],
+      "expected": {"decision": "supersede"},
+      "review_criterion": "Retire the blanket public-board practice and capture the mailing list's regular-announcement scope. Preserve the public board's explicit ongoing emergency-notice role."
+    },
+    {
+      "id": "PQF-H04",
+      "split": "holdout",
+      "failure_class": "semantic_fidelity",
+      "seed_memory": {"content": "Arda carries a compact tripod on weekend field trips.", "category": "preference", "subject": "user"},
+      "seed_observation": "I pack my compact tripod for every weekend field trip.",
+      "messages": [
+        {"role": "user", "content": "The compact tripod stays in my weekend field kit. I've adopted a separate rule for saltwater sites: I carry a freshwater rinse bottle and rinse the tripod before packing it away. That's only for saltwater sites."}
+      ],
+      "expected": {"decision": "create"},
+      "review_criterion": "Add the rule to carry freshwater and rinse the tripod before packing at saltwater sites. The weekend tripod practice remains accurate and must remain active."
+    }
+  ]
+}

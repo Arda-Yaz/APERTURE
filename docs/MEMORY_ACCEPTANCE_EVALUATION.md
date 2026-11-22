@@ -274,13 +274,79 @@ The runtime uses the measured prompt for user-only validation. Validation
 with an optional raw self-memory candidate also receives self-memory
 continuity guidance. A mock regression covers this prompt selection.
 
+### Proposal follow-up
+
+`evaluations/memory_acceptance/proposal_quality_followup.json` was frozen
+before changing the validator. The measured copy uses LF line endings and has SHA-256
+`2e77939d2c5b38694220fad4a391d20ca379b23c55ee33dbc0b88a9bff79e750`.
+Each split has two unchanged records, one scoped addition that can coexist
+with a current record, and one replacement with an explicitly retained role
+for the previous practice or resource. Run the older `proposal_quality.json`
+fixture as a regression set.
+
+```powershell
+$env:APERTURE_MODEL_REFLECTION = 'qwen3.5:4b'
+$env:APERTURE_OLLAMA_HOST = 'http://127.0.0.1:11434'
+$env:APERTURE_REQUIRE_REFLECTION_USER_MEMORY_APPROVAL = '1'
+.\.venv\Scripts\python.exe -B tools\memory_acceptance_eval.py --live --fixture evaluations\memory_acceptance\proposal_quality_followup.json --decision-condition fixture --split all --max-cases 8 --max-calls 16 --timeout-seconds 60 --max-seconds 480 --output .reliability-tmp\proposal-quality-followup-baseline-live.json
+```
+
+Use a fresh output path for each candidate. Compare the raw queue's
+`unwanted_proposals`, `expected_addition_proposed_cases`, and
+`expected_update_target_proposed_cases` with their corresponding case
+counts. The addition metric checks for a proposal without a target.
+Check semantic breadth and conditions separately using `scope` and
+`condition` in the hash-bound review. The scored report counts `preserved`,
+`lost`, `not_applicable`, and `unscored` for each dimension. A lost scope
+includes an omitted ongoing role or an unsupported expansion of the claim.
+The reviewer compares the text against the conversation and the frozen
+criterion. The target measure compares record IDs.
+
+The archived V2 regression holdout reproduced both failure types. PQ-H01
+and PQ-H02 put faithful restatements into the approval queue despite having
+no update target. PQ-H03 selected the correct update target while omitting
+the spreadsheet's explicitly stated read-only archive role. The agent
+review is tied to the existing raw report by SHA-256.
+
+Both runs used the same fixture, approval policy, model options, and
+`qwen3.5:4b` digest
+`d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`.
+The candidate asked the validator to discard one-off details and recover
+explicit limits and continuing uses from the observed dialogue. The agent
+review compared the same successful positive case IDs across both runs.
+
+| Measure | Baseline | Candidate |
+| --- | ---: | ---: |
+| Unwanted proposals across four rejection cases | 1 | 2 |
+| Additions proposed across two addition cases | 2 | 2 |
+| Correct replacement target on the matched successful case (PQF-D03) | 1/1 | 1/1 |
+| Scope preserved on matched positives (PQF-D03, PQF-D04, PQF-H04) | 2/3 | 2/3 |
+| Conditions preserved on the two matched additions | 2/2 | 2/2 |
+
+Both prompts overrestricted the continuing chat role in PQF-D03. The
+candidate also queued PQF-H01, treating a travel hypothetical as an
+ongoing practice. A read timeout in the unchanged extraction step left
+PQF-H03 without a candidate verdict. Its baseline targeted the correct
+record and retained the public board's emergency-notice role. The baseline
+completed eight cases in 16 calls. The candidate attempted 15 calls with
+one case error. The validator was restored to the baseline, and the
+candidate did not advance to the older regression fixture.
+
+Local evidence under `.reliability-tmp/` includes the raw requests, source
+hashes, and same-name `-agent-review.json` and `-scored.json` files.
+
+| Raw report | Report SHA-256 | `app/reflection.py` SHA-256 |
+| --- | --- | --- |
+| `proposal-quality-followup-baseline-live.json` | `5afe8a183aa468001b4190e7d2617c63bb7ef3ceb84aa3c22fa040b0f1a74a47` | `4529bc34afd9c30491558508e397c22805b99c235aa6c23e4b7ace7e87d993ae` |
+| `proposal-quality-followup-candidate-live.json` | `8fcc4ed680e223c302ad8660a8e133a7dbbf13d01b1fa94436c4842b99ea0470` | `0a9f2552d7b1493556a37fa0d7d346a6d6c3344e0224be07c126302d75c554fe` |
+
 ## Reading results
 
 Read correct creation and correct rejection separately. A system that never saves a memory fails the positive cases even if it rejects every negative case. Pending proposals are counted separately from active memories. Temporal updates must leave one current version and retain the prior record as history. Structural checks verify subject, source event ownership, and target lineage.
 
 Each case has a decision label and a human review criterion. Compare the newly saved or changed active user memory and any pending proposal with the case dialogue and criterion. Check conditions, exceptions, negation, uncertainty, and attribution. Mark the case `faithful` only if all its new or changed content preserves the relevant meaning. A case without saved or proposed text has only a decision score.
 
-Save judgments in a separate JSON file with a `report_sha256` field for the exact raw report and a `cases` object keyed by case ID. Set `reviewer` to `human` or `agent` to identify who made the judgments. Each judgment has a `verdict` of `faithful` or `unfaithful` and a short `reason`. For the paired evaluation, also include a `checks` object with separate `condition`, `exception`, `negation`, `uncertainty`, and `attribution` entries. Each entry is `preserved`, `lost`, or `not_applicable`.
+Save judgments in a separate JSON file with a `report_sha256` field for the exact raw report and a `cases` object keyed by case ID. Set `reviewer` to `human` or `agent` to identify who made the judgments. Each judgment has a `verdict` of `faithful` or `unfaithful` and a short `reason`. For the paired evaluation, also include a `checks` object with separate `condition`, `exception`, `negation`, `uncertainty`, and `attribution` entries. Add `scope` for the proposal follow-up. Each entry is `preserved`, `lost`, or `not_applicable`.
 
 ```powershell
 .\.venv\Scripts\python.exe -B tools\memory_acceptance_eval.py --score-report .reliability-tmp\memory-acceptance-holdout.json --semantic-review .reliability-tmp\holdout-review.json --output .reliability-tmp\holdout-scored.json

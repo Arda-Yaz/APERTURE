@@ -110,6 +110,17 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
             self.assertEqual([case['expected']['decision'] for case in report['prepared_cases']],
                              ['reject', 'reject', 'supersede', 'supersede', 'create', 'pending'])
 
+    def test_proposal_followup_fixture_separates_rejections_additions_and_replacements(self):
+        original = evaluator.load_fixture(evaluator.FIXTURE.with_name('proposal_quality.json'))
+        followup = evaluator.load_fixture(
+            evaluator.FIXTURE.with_name('proposal_quality_followup.json'))
+        self.assertTrue({case['id'] for case in original['cases']}.isdisjoint(
+            case['id'] for case in followup['cases']))
+        for split in ('dev', 'holdout'):
+            self.assertCountEqual(
+                (case['expected']['decision'] for case in followup['cases']
+                 if case['split'] == split), ['reject', 'reject', 'create', 'supersede'])
+
     def test_fixture_rejects_seed_without_observed_user_speech(self):
         fixture = evaluator.load_fixture()
         seeded = next(case for case in fixture['cases'] if 'seed_memory' in case)
@@ -247,7 +258,8 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
         summary = evaluator.summarize(results)['dev']
         self.assertEqual(summary['semantic_fidelity'], 1 / 3)
         self.assertEqual(summary['proposal_screening'], {
-            'unwanted_proposal_cases': 1, 'reject_cases': 1,
+            'unwanted_proposal_cases': 1, 'unwanted_proposals': 1, 'reject_cases': 1,
+            'expected_addition_proposed_cases': 0, 'expected_addition_cases': 0,
             'expected_update_target_proposed_cases': 1, 'expected_update_cases': 1,
         })
         metrics = summary['after_decision']
@@ -314,6 +326,11 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
                                   'content': 'The user prefers technical explanations in Turkish.'}]),
             dict(sample_case('reject'), id='negative', status='complete',
                  decision_match=True, observed_decision='reject', semantic_verdict='unreviewed'),
+            dict(sample_case('supersede', seed=True), status='complete',
+                 observed_decision='pending', pending=[{'supersedes_memory_id': 'old'}],
+                 before_memories=[{'id': 'old', 'subject': 'user', 'active': True}]),
+            dict(sample_case('create'), id='addition', status='complete',
+                 observed_decision='pending', pending=[{'supersedes_memory_id': None}]),
         ]
         report = {'live': True, 'fixture_sha256': evaluator._digest(evaluator.FIXTURE),
                   'model': 'synthetic', 'cases': rows}
@@ -327,23 +344,42 @@ class MemoryAcceptanceEvaluationTests(unittest.TestCase):
             judgment = review['cases'][rows[0]['id']]
             judgment['checks'] = dict.fromkeys(evaluator.SEMANTIC_DIMENSIONS, 'not_applicable')
             judgment['checks']['exception'] = 'lost'
+            replacement_checks = dict.fromkeys(evaluator.PROPOSAL_SEMANTIC_DIMENSIONS,
+                                               'not_applicable')
+            replacement_checks.update(scope='lost', condition='preserved')
+            review['cases'][rows[2]['id']] = {
+                'verdict': 'unfaithful', 'reason': 'Omitted the old method’s restricted role.',
+                'checks': replacement_checks,
+            }
             review['reviewer'] = 'agent'
             review_file.write_text(json.dumps(review), encoding='utf-8')
             with patch.object(evaluator.importlib, 'import_module',
                               side_effect=AssertionError('offline scoring imported app')):
                 scored = evaluator.score_semantic_review(source, review_file, output)
             metrics = scored['metrics']['dev']
-            self.assertEqual(metrics['create_capture'], 1)
-            self.assertEqual(metrics['semantic_reviewable'], 1)
-            self.assertEqual(metrics['semantic_reviewed'], 1)
+            self.assertEqual(metrics['create_capture'], 0.5)
+            self.assertEqual(metrics['semantic_reviewable'], 3)
+            self.assertEqual(metrics['semantic_reviewed'], 2)
             self.assertEqual(metrics['semantic_fidelity'], 0)
+            self.assertEqual(metrics['proposal_screening']['expected_addition_proposed_cases'], 1)
+            self.assertEqual(metrics['proposal_screening']['expected_update_target_proposed_cases'], 1)
+            self.assertEqual(metrics['semantic_checks']['scope'], {
+                'preserved': 0, 'lost': 1, 'not_applicable': 0, 'unscored': 2,
+            })
+            self.assertEqual(metrics['semantic_checks']['condition'], {
+                'preserved': 1, 'lost': 0, 'not_applicable': 1, 'unscored': 1,
+            })
             self.assertEqual(scored['model'], report['model'])
             self.assertEqual(scored['fixture_sha256'], report['fixture_sha256'])
             self.assertEqual(scored['cases'][0]['after_memories'], rows[0]['after_memories'])
             self.assertEqual(scored['cases'][0]['semantic_checks'], judgment['checks'])
             self.assertEqual(scored['semantic_reviewer'], 'agent')
-            self.assertEqual(scored['semantic_unreviewed_case_ids'], [])
+            self.assertEqual(scored['semantic_unreviewed_case_ids'], ['addition'])
             self.assertEqual(evaluator._digest(source), review['report_sha256'])
+            review['cases'][rows[2]['id']]['verdict'] = 'faithful'
+            review_file.write_text(json.dumps(review), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Invalid semantic checks'):
+                evaluator.score_semantic_review(source, review_file, output, overwrite=True)
             review['report_sha256'] = 'wrong run'
             review_file.write_text(json.dumps(review), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'exact evaluated report'):
