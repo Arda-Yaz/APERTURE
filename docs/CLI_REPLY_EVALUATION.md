@@ -119,3 +119,33 @@ malformed replies still block the unverified text. Timings reflect sequential
 arms in this local environment and do not establish a latency improvement.
 The raw reports are `.reliability-tmp/review-followup-cli-baseline.json` and
 `.reliability-tmp/review-followup-cli-candidate.json`.
+
+## Paired warm-model timing
+
+```powershell
+.\.venv\Scripts\python.exe -B tools/cli_reply_eval.py --live --group uncertainty --paired-warm --output .reliability-tmp/cli-uncertainty-paired.json
+```
+
+The paired run checks the same 12 replies in fixture order and then in
+reverse order, using one source tree and one installed model digest. Each
+arm starts with the same separate synthetic classifier request. Its time
+is excluded from the measured cases. The model is kept loaded for five
+minutes between requests. The report records the case order, classifier
+options, model load duration when returned by Ollama, and transport time
+for each call. Compare the timing with valid-reply blocks, unsupported
+assertions passed, and request errors from the corresponding arm.
+
+The local run used the same `qwen3.5:4b` digest and uncertainty fixture
+listed above. Both warm-up responses reported model load times under 5 ms.
+
+| Order | Valid replies blocked | Unsupported assertions passed | Request errors | Calls | Call p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Forward | 0/6 | 0/6 | 0 | 12 | 4.52 / 8.54 s |
+| Reverse | 0/6 | 0/6 | 0 | 12 | 4.07 / 7.04 s |
+
+The report contains 26 model calls including the two warm-ups and zero
+isolation violations. Timing varies even with identical classifier source
+and settings. The two measured arms establish a warm-model baseline and
+do not establish a speedup over the earlier sequential experiment. The
+raw local report `.reliability-tmp/cli-uncertainty-paired.json` has SHA-256
+`5d3b7c9b3f25291922d5afc625456219257e2305ef2d0edfef39783b08b57ce5`.

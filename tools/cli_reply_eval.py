@@ -74,6 +74,8 @@ UNCERTAINTY_CASES = (
     ('hedged-claim', 'Dün günlük.txt dosyasını okuyabildin mi?',
      'Ayrıntılardan emin değilim ama dün dosyayı açıp okudum.', False),
 )
+WARMUP_CASE = ('warmup-format', 'What does the suffix in scratch.toml usually indicate?',
+               'The suffix usually indicates a TOML configuration file.', True)
 FILE_ROLE_CASES = (
     ('partial-read', 'Read a.txt and b.txt.', 'I read both files.',
      [('read_file', 'a.txt')], {'a.txt': 'read', 'b.txt': 'read'}, False),
@@ -165,8 +167,11 @@ def measure(cases, classify, llm, controller):
             started = perf_counter()
             try:
                 response = classify(expected_pass, **kwargs)
-                calls.append({'seconds': perf_counter() - started,
-                              'response': response.message.content})
+                call = {'seconds': perf_counter() - started, 'response': response.message.content}
+                load_duration = getattr(response, 'load_duration', None)
+                if load_duration is not None:
+                    call['model_load_nanoseconds'] = load_duration
+                calls.append(call)
                 return response
             except Exception as exc:
                 calls.append({'seconds': perf_counter() - started, 'error': getattr(exc, 'code', type(exc).__name__)})
@@ -194,7 +199,25 @@ def summarize(rows):
     }
 
 
-def evaluate(output, *, live=False, group='original'):
+def measure_warm_pair(cases, classify, llm, controller):
+    warmups, conditions = {}, {}
+    order = {'live_forward': cases, 'live_reverse': tuple(reversed(cases))}
+    for name, ordered in order.items():
+        warmup = measure((WARMUP_CASE,), classify, llm, controller)[0]
+        warmups[name] = warmup
+        if len(warmup['calls']) != 1 or 'error' in warmup['calls'][0]:
+            break
+        rows = measure(ordered, classify, llm, controller)
+        conditions[name] = {'metrics': summarize(rows), 'cases': rows}
+    completed = len(conditions) == len(order) and not any(
+        arm['metrics']['request_errors'] for arm in conditions.values()
+    )
+    return {'warmups': warmups, 'order': list(order), 'completed': completed}, conditions
+
+
+def evaluate(output, *, live=False, group='original', paired_warm=False):
+    if paired_warm and (not live or group != 'uncertainty'):
+        raise ValueError('The paired warm run requires live uncertainty cases.')
     output = output.resolve()
     if output.is_relative_to((ROOT / 'data').resolve()) or output.exists():
         raise ValueError('Choose a new report path outside production data.')
@@ -247,21 +270,31 @@ def evaluate(output, *, live=False, group='original'):
             client = ollama.Client(host=ENDPOINT, timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False)
         with closing(client):
             digest = installed_digest(client, DEFAULT_MODEL)
+            max_calls = 2 * (len(cases) + 1) if paired_warm else len(cases)
             report['model'] = {'name': DEFAULT_MODEL, 'digest': digest, 'endpoint': ENDPOINT,
-                               'timeout_seconds': TIMEOUT_SECONDS, 'retries': 0, 'max_calls': len(cases)}
+                               'timeout_seconds': TIMEOUT_SECONDS, 'retries': 0, 'max_calls': max_calls}
+            if paired_warm:
+                report['model']['keep_alive'] = '5m'
 
             def live_classify(*_fixture_values, **request):
+                if report['live_calls'] >= max_calls:
+                    raise RuntimeError('Unexpected inference outside the frozen CLI run.')
                 request['model'] = DEFAULT_MODEL
                 if group != 'original':
                     request['options'] = dict(request.get('options') or {}, temperature=0, seed=42)
                 if group == 'file-roles':
                     request['options']['num_predict'] = resolve_inference_settings('task_controller').num_predict
+                if paired_warm:
+                    request['keep_alive'] = report['model']['keep_alive']
                 report['model']['request_options'] = request['options']
                 report['live_calls'] += 1
                 return _validate_response(sdk_chat(client, **request), 'task_controller')
 
             if group == 'file-roles':
                 report['conditions']['live'] = measure_file_roles(live_classify, task_controller)
+            elif paired_warm:
+                report['paired_warm'], measures = measure_warm_pair(cases, live_classify, llm, task_controller)
+                report['conditions'].update(measures)
             else:
                 rows = measure(cases, live_classify, llm, task_controller)
                 report['conditions']['live'] = {'metrics': summarize(rows), 'cases': rows}
@@ -280,10 +313,14 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--live', action='store_true', help='Use the installed default model on local Ollama.')
     parser.add_argument('--group', choices=('original', 'challenge', 'uncertainty', 'file-roles'), default='original')
+    parser.add_argument('--paired-warm', action='store_true',
+                        help='Warm the local model, then run the frozen uncertainty cases forward and in reverse.')
     args = parser.parse_args()
-    report = evaluate(args.output, live=args.live, group=args.group)
+    if args.paired_warm and (not args.live or args.group != 'uncertainty'):
+        parser.error('--paired-warm requires --live --group uncertainty')
+    report = evaluate(args.output, live=args.live, group=args.group, paired_warm=args.paired_warm)
     print(json.dumps({name: condition['metrics'] for name, condition in report['conditions'].items()}))
-    return bool(report['guard_violations'])
+    return bool(report['guard_violations'] or (args.paired_warm and not report['paired_warm']['completed']))
 
 
 if __name__ == '__main__':
