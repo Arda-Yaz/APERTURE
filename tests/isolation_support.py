@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -34,13 +36,23 @@ def _deny(message):
 
 
 def _guarded_connect(database, *args, **kwargs):
-    # URI connections are rejected rather than risk unvalidated URI semantics.
     value = os.fsdecode(os.fspath(database))
     if value == ":memory:":
         return _CONNECT(database, *args, **kwargs)
     if value.startswith("file:") or kwargs.get("uri"):
-        _deny("SQLite URI connections are forbidden in tests")
-    path = Path(value).resolve()
+        # Admit only the adapter's canonical read-only form. A canonical round-trip
+        # rejects extra parameters, path aliases, traversal and URL-encoded aliases.
+        try:
+            parts = urlsplit(value)
+            path = Path(url2pathname(parts.path)).resolve()
+            allowed = (kwargs.get("uri") is True and parts.scheme == "file" and not parts.netloc
+                       and value == f"{path.as_uri()}?mode=ro")
+        except (OSError, ValueError):
+            allowed = False
+        if not allowed:
+            _deny("Only canonical read-only SQLite file URIs are permitted in tests")
+    else:
+        path = Path(value).resolve()
     if not any(path.is_relative_to(root) for root in _ALLOWED_ROOTS):
         _deny(f"SQLite access outside a registered test directory: {path}")
     return _CONNECT(database, *args, **kwargs)

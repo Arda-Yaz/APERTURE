@@ -21,6 +21,7 @@ venv/
 
 # Private evaluation data and generated reports
 /evaluations/english_quality_20261015/
+/evaluations/reliability_day1/
 /conversation-eval-*.json
 /quality-task-*.json
 /quality-task-*-tests.txt
