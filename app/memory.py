@@ -1682,7 +1682,7 @@ class MemoryStore:
             excerpt['content'] = record['content'][:500]
             excerpt['content_truncated'] = len(record['content']) > 500
             amount = len(json.dumps(excerpt, ensure_ascii=False).encode('utf-8'))
-            if size + amount > _RETRIEVAL_CANDIDATE_BYTES:
+            if len(pool) >= _RETRIEVAL_CANDIDATE_LIMIT or size + amount > _RETRIEVAL_CANDIDATE_BYTES:
                 continue
             size += amount
             pool.append(excerpt)
