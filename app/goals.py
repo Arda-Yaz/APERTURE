@@ -228,7 +228,7 @@ def goal_summary(goal_id):
     return summary + ('\nSANITIZED WORKSPACE EVIDENCE (bounded excerpts):\n' + '\n'.join(evidence[-6:]) if evidence else '')
 
 
-def handle_goal_command(text):
+def handle_goal_command(text, *, expected_goal_id=None):
     """Return (display text, explicit execution goal id or None)."""
     parts = text.strip().split(maxsplit=2)
     command = parts[1] if len(parts) > 1 else 'status'
@@ -238,6 +238,8 @@ def handle_goal_command(text):
         goal = store.create(argument)
         return goal_summary(goal['id']) + '\nUse /goal resume to begin work.', None
     goal = store.unfinished()
+    if expected_goal_id is not None and (goal is None or goal['id'] != expected_goal_id):
+        raise ValueError('The selected goal is no longer the unfinished goal.')
     if command == 'status':
         return goal_summary(goal['id']) if goal else 'No unfinished goal.', None
     if not goal:

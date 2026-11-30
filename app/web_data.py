@@ -1,0 +1,500 @@
+"""Read models for the local web workspace."""
+
+from collections import Counter
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+from threading import Lock
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from memory_panel_data import (
+    EVENT_FIELDS, PanelData, ReadOnlyDatabase, _columns, _decode, _event, _ids, _projection,
+    historical_search_matches,
+)
+
+
+class Event(BaseModel):
+    id: str
+    episode_id: str
+    turn_id: str | None = None
+    event_class: str | None = None
+    event_type: str
+    actor: str | None = None
+    content: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str | None = None
+    seq: int | None = None
+
+
+class Session(BaseModel):
+    id: str
+    started_at: str | None = None
+    preview: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class Turn(BaseModel):
+    id: str
+    turn_id: str
+    created_at: str | None = None
+    content: str | None = None
+
+
+class Memory(BaseModel):
+    id: str
+    content: str
+    category: str | None = None
+    subject: str | None = None
+    source: str | None = None
+    active: bool | None = None
+    status: str
+    valid_from: str | None = None
+    valid_until: str | None = None
+    supersedes_memory_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    event_ids: list[str]
+
+
+class Proposal(BaseModel):
+    id: str
+    status: str
+    content: str | None = None
+    category: str | None = None
+    subject: str = "user"
+    importance: int | None = None
+    created_at: str | None = None
+    decided_at: str | None = None
+    decision_event_id: str | None = None
+    resulting_memory_id: str | None = None
+    source_episode_id: str | None = None
+    supersedes_memory_id: str | None = None
+    target_content: str | None = None
+    target_updated_at: str | None = None
+    event_ids: list[str]
+
+
+class Goal(BaseModel):
+    id: str
+    objective: str
+    status: str
+    progress: str | None = None
+    next_action: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class GoalAction(BaseModel):
+    id: str
+    goal_id: str
+    tool_name: str
+    status: str
+    call_event_id: str | None = None
+    result_event_id: str | None = None
+    result: str | None = None
+    resolution: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class Page[T](BaseModel):
+    items: list[T]
+    total: int
+    available: bool
+
+
+class Metric(BaseModel):
+    label: str
+    value: int | float | str
+    denominator: int | None = None
+    numerator: int | float | None = None
+
+
+class EvaluationGroup(BaseModel):
+    label: str
+    metrics: list[Metric]
+
+
+class EvaluationSummary(BaseModel):
+    id: str
+    title: str
+    mode: str
+    date: str | None = None
+    model: str | None = None
+    complete: bool | None = None
+    groups: list[EvaluationGroup]
+
+
+def page(items, limit, offset):
+    return {
+        "items": [] if items is None else items[offset:offset + limit],
+        "total": len(items) if items is not None else 0,
+        "available": items is not None,
+    }
+
+
+def _display(value):
+    return str(value).replace("_", " ").capitalize()
+
+
+class WorkspaceData(PanelData):
+    def memory(self, memory_id):
+        record = (self.memories or {}).get(memory_id)
+        if record is not None:
+            return dict(record, status=self.current_status(memory_id))
+        return None
+
+    def memory_rows(self, query="", category="", subject="", status=""):
+        if self.memories is None:
+            return None
+        rows = []
+        for memory_id, record in self.memories.items():
+            if query and not any(query.casefold() in str(record[key] or "").casefold()
+                                 for key in ("id", "content")):
+                continue
+            current = self.current_status(memory_id)
+            if category and record["category"] != category:
+                continue
+            if subject and record["subject"] != subject:
+                continue
+            if status == "inactive" and current in {"active", "unknown"}:
+                continue
+            if status not in {"", "inactive"} and current != status:
+                continue
+            rows.append(dict(record, status=current))
+        return rows
+
+    def versions(self, memory_id):
+        seen = set()
+        related = [memory_id]
+        versions = []
+        while related:
+            current = related.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            record = self.memory(current)
+            if record is None:
+                continue
+            versions.append(record)
+            if record["supersedes_memory_id"]:
+                related.append(record["supersedes_memory_id"])
+            related.extend(self.successors.get(current, ()))
+        return sorted(versions, key=lambda row: (row["valid_from"] or row["created_at"] or "", row["id"]))
+
+    def proposal_rows(self, status=""):
+        if self.proposals is None:
+            return None
+
+        def read(db):
+            columns = _columns(db, "pending_user_memories")
+            fields = _projection(columns, ("category", "importance", "target_content", "target_updated_at"))
+            return {row["id"]: {key: row[key] for key in row.keys() if key != "id"}
+                    for row in db.execute(f"SELECT id, {fields} FROM pending_user_memories")}
+
+        details = self.memory_db.read(read, {})
+        return [dict(row, **details.get(row["id"], {}))
+                for row in self.proposals if not status or row["status"] == status]
+
+    def session_rows(self, query=""):
+        if self.sessions is None:
+            return None
+
+        def read(db):
+            if query:
+                db.create_function("casefold", 1, lambda value: (value or "").casefold())
+                matches = db.execute(
+                    "SELECT episode_id, SUBSTR(content, 1, 160) AS preview FROM events "
+                    "WHERE event_type IN ('user_message', 'assistant_message') "
+                    "AND INSTR(casefold(content), ?) > 0",
+                    (query.casefold(),),
+                )
+            else:
+                order = "seq" if "seq" in self.event_columns else "id"
+                matches = db.execute(
+                    "SELECT episode_id, SUBSTR(content, 1, 160) AS preview FROM events "
+                    f"WHERE event_type = 'user_message' ORDER BY {order}"
+                )
+            previews = {}
+            for row in matches:
+                previews.setdefault(row["episode_id"], row["preview"])
+            columns = _columns(db, "episodes")
+            metadata = {}
+            if {"id", "metadata_json"} <= columns:
+                metadata = {row["id"]: _decode(row["metadata_json"])
+                            for row in db.execute("SELECT id, metadata_json FROM episodes")}
+            return [
+                dict(session, preview=previews.get(session["id"]),
+                     metadata=metadata[session["id"]] if isinstance(metadata.get(session["id"]), dict) else {})
+                for session in self.sessions
+                if not query or session["id"] in previews or query.casefold() in session["id"].casefold()
+            ]
+
+        return self.experience_db.read(read, None)
+
+    def episode_events(self, episode_id, limit, offset):
+        if self.sessions is None:
+            return [], 0
+
+        def read(db):
+            count = db.execute("SELECT COUNT(*) FROM events WHERE episode_id = ?", (episode_id,)).fetchone()[0]
+            fields = _projection(self.event_columns, EVENT_FIELDS)
+            order = "seq" if "seq" in self.event_columns else "created_at, id"
+            events = db.execute(f"SELECT {fields} FROM events WHERE episode_id = ? "
+                                f"ORDER BY {order} LIMIT ? OFFSET ?", (episode_id, limit, offset))
+            return [_event(event) for event in events], count
+
+        return self.experience_db.read(read, ([], 0))
+
+    def turn_detail(self, session_id, turn_id):
+        events, replies = self.turn(session_id, turn_id)
+        source_ids = []
+        memory_ids = set()
+        excerpts = []
+        for reply, trace in replies:
+            if trace is None:
+                continue
+            source_ids.extend(trace["historical_event_ids"])
+            for key in ("context_memory", "tool_memory"):
+                for ref in trace[key]:
+                    memory_ids.add(ref["memory_id"])
+                    source_ids.extend(_ids(ref.get("evidence_event_ids")))
+            for source_id, matches in historical_search_matches(events, reply["id"], trace).items():
+                excerpts.extend({"event_id": source_id, "tool_result_event_id": tool_id,
+                                 "reply_id": reply["id"], **match} for tool_id, match in matches)
+        indexed_memories = {
+            memory_id: {
+                "category": record["category"],
+                "related_ids": [item["id"] for item in self.versions(memory_id) if item["id"] != memory_id],
+            }
+            for memory_id in sorted(memory_ids)
+            if (record := self.memory(memory_id)) is not None
+        }
+        return {"events": events, "replies": [{"event": event, "trace": trace} for event, trace in replies],
+                "sources": list(self.events_by_id(source_ids).values()), "historical_excerpts": excerpts,
+                "indexed_memories": indexed_memories}
+
+    def recent_events(self, limit=12):
+        if self.sessions is None:
+            return []
+        if "seq" not in self.event_columns:
+            episodes = self.sessions[:limit]
+            if not episodes:
+                return []
+            placeholders = ", ".join("?" for _ in episodes)
+            events = self.experience_db.read(lambda db: self._events(
+                db, f"episode_id IN ({placeholders})", [session["id"] for session in episodes]), [])
+            return events[-limit:][::-1]
+        # Restrict the result before decoding technical payloads.
+        def read(db):
+            rows = db.execute("SELECT id FROM events ORDER BY seq DESC LIMIT ?", (limit,))
+            return [row["id"] for row in rows]
+
+        return list(reversed(list(self.events_by_id(self.experience_db.read(read, [])).values())))
+
+    def graph(self, query, limit, offset):
+        records = self.memory_rows(query=query)
+        if records is None or not {"supersedes_memory_id", "evidence_event_ids_json"} & self.memory_columns:
+            return {"available": False, "nodes": [], "edges": []}
+        edges = []
+        nodes = {}
+        records = records[offset:offset + limit]
+        sources = self.events_by_id(event_id for row in records for event_id in row["event_ids"])
+
+        def node(item, kind):
+            nodes[item["id"]] = {"id": item["id"], "type": kind,
+                                 "label": (item["content"] or item["id"])[:90]}
+
+        for record in records:
+            node(record, "memory")
+            for event_id in record["event_ids"]:
+                if event_id in sources:
+                    node(sources[event_id], "event")
+                    edges.append({"source": record["id"], "target": event_id, "type": "provenance"})
+            previous = self.memory(record["supersedes_memory_id"])
+            if previous:
+                node(previous, "memory")
+                edges.append({"source": record["id"], "target": previous["id"], "type": "supersedes"})
+        return {"available": True, "nodes": list(nodes.values()), "edges": edges}
+
+
+def goal_rows(path: Path):
+    def read(db):
+        columns = _columns(db, "goals")
+        if not {"id", "objective", "status"} <= columns:
+            return None
+        fields = _projection(columns, tuple(Goal.model_fields))
+        return [dict(row) for row in db.execute(f"SELECT {fields} FROM goals ORDER BY updated_at DESC, id")]
+
+    return ReadOnlyDatabase(path).read(read, None)
+
+
+def goal_actions(path: Path, goal_id: str):
+    def read(db):
+        columns = _columns(db, "actions")
+        if not {"id", "goal_id", "tool_name", "status"} <= columns:
+            return []
+        fields = _projection(columns, tuple(GoalAction.model_fields))
+        return [dict(row) for row in db.execute(
+            f"SELECT {fields} FROM actions WHERE goal_id = ? ORDER BY created_at, id", (goal_id,))]
+
+    return ReadOnlyDatabase(path).read(read, [])
+
+
+def overview(data, evaluation_count):
+    records = data.memory_rows() or []
+    health = data.health()
+    health["owners"] = {owner or "Unknown": count for owner, count in health["owners"].items()}
+    return {
+        "health": health,
+        "episode_count": None if data.sessions is None else len(data.sessions),
+        "categories": Counter(row["category"] or "Uncategorized" for row in records),
+        "recent_events": data.recent_events(),
+        "recent_memories": records[:8],
+        "evaluation_count": evaluation_count,
+    }
+
+
+REPORT_LIMIT = 5 * 1024 * 1024
+_REPORT_SECTIONS = ("groups", "aggregates", "metrics", "summary", "policies")
+_REPORT_GROUP_FIELDS = ("live_model", "full_response_latency", "unsupported_history_claims")
+_REPORT_COUNTS = ("planned_turns", "live_calls", "model_calls", "replayed_responses",
+                  "tests_run", "passed", "skipped", "duration_seconds", "exit_code")
+_PERCENT_LABELS = {
+    "candidate_gold_coverage": "Candidate coverage",
+    "macro_recall_at_5": "Recall@5",
+    "recall_at_5": "Recall@5",
+    "mean_reciprocal_rank": "Mean reciprocal rank",
+    "mrr_at_5": "Mean reciprocal rank@5",
+    "no_answer_false_positive_rate": "No-answer false positive rate",
+    "p50": "Median",
+    "p95": "95th percentile",
+}
+
+
+def _finite(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _report_groups(report):
+    grouped = []
+
+    def collect(node, names, depth):
+        if not isinstance(node, dict) or depth > 7:
+            return
+        metrics = []
+        for key, value in node.items():
+            label = _PERCENT_LABELS.get(key, _display(key))
+            if _finite(value):
+                metrics.append(Metric(label=label, value=value))
+            elif isinstance(value, dict) and "rate" in value and type(value.get("denominator")) is int:
+                denominator = value.get("denominator")
+                numerator = value.get("numerator")
+                rate = value["rate"]
+                metrics.append(Metric(label=label, value=rate if _finite(rate) else "Unavailable",
+                                      denominator=denominator,
+                                      numerator=numerator if _finite(numerator) else None))
+            elif key in {"status", "reason"} and isinstance(value, str):
+                metrics.append(Metric(label=label, value=value))
+            elif isinstance(value, dict) and key not in {"errors", "results", "rows", "records"}:
+                collect(value, (*names, label), depth + 1)
+        if metrics and len(grouped) < 250:
+            grouped.append(EvaluationGroup(label=" · ".join(names), metrics=metrics[:60]))
+
+    collect({key: report[key] for key in _REPORT_COUNTS if key in report}, ("Run summary",), 0)
+    for section in (*_REPORT_SECTIONS, *_REPORT_GROUP_FIELDS):
+        collect(report.get(section), (_display(section),), 0)
+    if grouped:
+        configuration = [
+            Metric(label=_display(key), value=report[key])
+            for key in ("candidate_policy", "selected_split", "decision_condition", "inference_source",
+                        "semantic_status", "budget")
+            if isinstance(report.get(key), str)
+        ]
+        model = report.get("model")
+        if isinstance(model, dict):
+            configuration.extend(Metric(label=_display(key), value=model[key])
+                                 for key in ("timeout_seconds", "retries", "turn_call_limit")
+                                 if _finite(model.get(key)))
+        if configuration:
+            grouped.append(EvaluationGroup(label="Configuration", metrics=configuration))
+    if isinstance(report.get("errors"), list) and report["errors"]:
+        grouped.append(EvaluationGroup(label="Failures", metrics=[
+            Metric(label="Recorded errors", value=len(report["errors"])),
+        ]))
+    return grouped
+
+
+def _report_mode(report):
+    if report.get("inference_source") == "archived_model_responses":
+        return "Replay"
+    if report.get("actor_selector_mode") == "gold_id_mock" or report.get("inference_source") == "injected":
+        return "Mocked"
+    if report.get("live") is True or report.get("actor_selector_mode") == "live":
+        return "Live model"
+    if report.get("live") is False and "runtime_roles" in report:
+        return "Mocked"
+    if report.get("live") is False or report.get("synthetic_only") is True:
+        return "Offline"
+    return "Unknown"
+
+
+def summarize_report(report_id, title, report):
+    if not isinstance(report, dict):
+        raise ValueError("Select a JSON evaluation report object.")
+    groups = _report_groups(report)
+    if not groups:
+        raise ValueError("This file has no supported evaluation measurements.")
+    model = report.get("model")
+    if isinstance(model, dict):
+        model = model.get("name")
+    date = next((report[key] for key in (
+        "generated_at", "completed_at", "finished_at", "created_at", "started_at", "date"
+    ) if isinstance(report.get(key), str)), None)
+    complete = report.get("complete")
+    if complete is None and type(report.get("exit_code")) is int:
+        complete = report["exit_code"] == 0
+    return EvaluationSummary(id=report_id, title=title, mode=_report_mode(report), date=date,
+                             model=model if isinstance(model, str) else None,
+                             complete=complete if type(complete) is bool else None, groups=groups)
+
+
+class Evaluations:
+    """Display only supported aggregates. Imported reports live in process memory."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.imported = {}
+        self.lock = Lock()
+
+    def rows(self):
+        reports = {}
+        for path in sorted(self.directory.glob("*/*.json")):
+            try:
+                if path.stat().st_size > REPORT_LIMIT:
+                    continue
+                report = json.loads(path.read_text(encoding="utf-8-sig"))
+                report_id = f"{path.parent.name}-{path.stem}"
+                reports[report_id] = summarize_report(report_id, _display(path.stem.replace("-", " ")), report)
+            except (OSError, ValueError, RecursionError):
+                continue
+        with self.lock:
+            reports.update(self.imported)
+        return reports
+
+    def add(self, payload):
+        try:
+            report = json.loads(payload.decode("utf-8-sig"))
+            report_id = f"imported-{sha256(payload).hexdigest()[:16]}"
+            title = report.get("title") if isinstance(report, dict) else None
+            result = summarize_report(report_id, title[:150] if isinstance(title, str) else "Imported report", report)
+        except (UnicodeError, json.JSONDecodeError, RecursionError):
+            raise ValueError("Select a valid JSON evaluation report.") from None
+        with self.lock:
+            if report_id not in self.imported and len(self.imported) == 25:
+                self.imported.pop(next(iter(self.imported)))
+            self.imported[report_id] = result
+        return result

@@ -1,0 +1,135 @@
+import { useEffect, useState } from 'react'
+import { ArrowRight, ArrowUp, AudioWaveform, Braces, Command, Fingerprint, History, MessageSquare, Plus, User } from 'lucide-react'
+import { endpoint, key, useApi, type Rows, type Session, type Trace, type TraceReference, type Turn, type TurnDetail } from './api'
+import { Badge, Button, DataUnavailable, date, dateTime, Definition, EventCard, Feedback, Id, label, LinkLine, Links, PageHeading, Pagination, Panel, SearchBox, SourceEvent, State } from './components'
+import { href, navigate, type Route } from './routing'
+import type { Runner } from './runtime'
+
+function TraceInspector({ trace, detail, replyId }: { trace: Trace | null; detail: TurnDetail; replyId: string }) {
+  if (!trace) return <State kind="unavailable" title="No trace recorded for this response.">Older turns and some execution paths have no recorded retrieval evidence.</State>
+  const context = Array.isArray(trace.context_memory) ? trace.context_memory as TraceReference[] : []
+  const tools = Array.isArray(trace.tool_memory) ? trace.tool_memory as TraceReference[] : []
+  const historical = Array.isArray(trace.historical_event_ids) ? trace.historical_event_ids : []
+  const renderReferences = (references: TraceReference[]) => <Links>{references.map((reference, index) => {
+    const stored = detail.indexed_memories[reference.memory_id]
+    return <div key={reference.memory_id + index} className="trace-reference">
+      {stored ? <LinkLine to={href('memories', { id: reference.memory_id })} title={<Id value={reference.memory_id} />} description={[reference.subject, reference.category].filter(Boolean).map(label).join(' · ')} icon={Fingerprint} />
+        : <p><Id value={reference.memory_id} /> <small>Stored record unavailable</small></p>}
+      {stored?.category && !reference.category && <small>Stored category · {label(stored.category)}</small>}
+      {reference.valid_from && <small>Valid at retrieval from {date(reference.valid_from)}</small>}
+      {reference.evidence_event_ids?.map(eventId => {
+        const source = detail.sources.find(item => item.id === eventId)
+        return source ? <SourceEvent event={source} key={eventId} /> : <p className="muted" key={eventId}>Source unavailable <Id value={eventId} /></p>
+      })}
+      {!!stored?.related_ids.length && <details><summary>Related memory versions</summary><Links>{stored.related_ids.map(id => <LinkLine key={id} to={href('memories', { id })} title={<Id value={id} />} icon={History} />)}</Links></details>}
+    </div>
+  })}</Links>
+  return <div className="detail-body trace-body">
+    <Badge tone="accent">Recorded model input</Badge>
+    <p>The trace identifies records supplied to the actor. Response support has no recorded verification.</p>
+    <Definition title="Retrieval path"><p>{typeof trace.retrieval_path === 'string' ? label(trace.retrieval_path) : 'No automatic retrieval path recorded.'}</p></Definition>
+    <Definition title={'Automatic context · ' + context.length}>{context.length ? renderReferences(context) : <p className="muted">No memory records were supplied through automatic context.</p>}</Definition>
+    <Definition title={'Tool-supplied memory · ' + tools.length}>{tools.length ? renderReferences(tools) : <p className="muted">No supplied memory search results recorded.</p>}</Definition>
+    <Definition title="Historical excerpts supplied to the actor">{historical.length ? historical.map((eventId: string) => {
+      const source = detail.sources.find(item => item.id === eventId)
+      const excerpts = detail.historical_excerpts.filter(item => item.event_id === eventId && item.reply_id === replyId)
+      return <div className="historical-excerpts" key={eventId}>
+        {excerpts.length ? excerpts.map((excerpt, index) => <blockquote key={index}>{excerpt.snippet}{excerpt.speaker && <small>{label(excerpt.speaker)}{excerpt.tool_status && ' · ' + label(excerpt.tool_status)}</small>}</blockquote>) : <p className="muted">The supplied excerpt is unavailable.</p>}
+        {source ? <LinkLine icon={Fingerprint} to={source.turn_id && ['user_message', 'assistant_message'].includes(source.event_type) ? href('conversations', { session: source.episode_id, turn: source.turn_id, event: source.id }) : href('episodes', { id: source.episode_id, event: source.id })} title="Open original source event" description={date(source.created_at)} /> : <p className="muted">Original source unavailable <Id value={eventId} /></p>}
+      </div>
+    }) : <p className="muted">No supplied historical results recorded.</p>}</Definition>
+    {Array.isArray(trace.memory_searches) && !!trace.memory_searches.length && <details><summary>Recorded retrieval steps</summary><ul>{trace.memory_searches.map((search, index) => <li key={index}>{label(search.selection_path)} <Id value={search.tool_result_event_id} /></li>)}</ul></details>}
+  </div>
+}
+
+export function Conversations({ route, revision, runner }: { route: Route; revision: number; runner: Runner }) {
+  const [search, setSearch] = useState('')
+  const [text, setText] = useState('')
+  const [response, setResponse] = useState(0)
+  const [offset, setOffset] = useState(0)
+  const [trackRun, setTrackRun] = useState(false)
+  const draft = route.query.get('new') === '1'
+  const sessions = useApi<Rows<Session>>(endpoint('/sessions', { q: search, limit: 20, offset }), revision)
+  const selected = draft ? null : route.query.get('session') ?? sessions.data?.items[0]?.id
+  const session = useApi<{ session: Session; turns: Turn[] }>(selected ? '/sessions/' + key(selected) : null, revision)
+  const turn = route.query.get('turn') ?? session.data?.turns.at(-1)?.turn_id
+  const detail = useApi<TurnDetail>(selected && turn ? '/sessions/' + key(selected) + '/turns/' + key(turn) : null, revision)
+  const live = runner.run
+  const liveSession = selected ? runner.liveSessions[selected] : undefined
+  const continueLive = Boolean(liveSession)
+  const useLive = trackRun || Boolean(selected && live?.episode === selected)
+  const active = useLive ? live : undefined
+  const composerEnabled = draft || continueLive || !selected
+  const selectedEvent = route.query.get('event')
+
+  useEffect(() => {
+    if (trackRun && live?.episode && live.phase !== 'processing') {
+      navigate('conversations', { session: live.episode, turn: live.turn })
+      setTrackRun(false)
+    }
+  }, [trackRun, live?.episode, live?.phase, live?.turn])
+  useEffect(() => { setResponse(0) }, [turn])
+  useEffect(() => {
+    if (selectedEvent && detail.data) document.getElementById('event-' + selectedEvent)?.scrollIntoView({ block: 'nearest' })
+  }, [selectedEvent, detail.data])
+
+  const reply = detail.data?.replies[response] ?? detail.data?.replies[0]
+  async function send() {
+    if (!text.trim() || !composerEnabled) return
+    if (await runner.start({ message: text, ...(liveSession ? { session_id: liveSession } : {}) })) {
+      setTrackRun(true)
+      setText('')
+    }
+  }
+  return <>
+    <PageHeading title="Conversations" description="Inspect a turn and trace the evidence supplied to APERTURE.">
+      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setTrackRun(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
+    </PageHeading>
+    <div className="conversation-grid">
+      <Panel title={<><History size={16} /> Session history</>} className="conversation-history">
+        <div className="toolbar"><SearchBox value={search} onChange={value => { setSearch(value); setOffset(0) }} placeholder="Search conversations" /></div>
+        <Feedback {...sessions} />
+        {sessions.data?.items.map(item => <div key={item.id}>
+          <a href={href('conversations', { session: item.id })} onClick={() => setTrackRun(false)} className={'record-row compact-row' + (selected === item.id ? ' selected' : '')}><span><strong>{date(item.started_at, false)}</strong><small>{dateTime(item.started_at)}</small></span><ArrowRight size={15} /><small className="line-clamp-2">{item.preview || item.id}</small></a>
+          {selected === item.id && session.data?.turns.map(item => <a key={item.id} href={href('conversations', { session: selected, turn: item.turn_id })} className={'turn-row' + (turn === item.turn_id ? ' selected' : '')}><Command size={13} /><span>{item.content || 'Recorded turn'}</span></a>)}
+        </div>)}
+        {sessions.data && !sessions.data.items.length && <State kind={sessions.data.available ? 'empty' : 'unavailable'} title="No recorded sessions">Start a conversation or try another search.</State>}
+        {sessions.data && <Pagination offset={offset} total={sessions.data.total} limit={20} onChange={setOffset} />}
+      </Panel>
+      <Panel title={<><MessageSquare size={16} /> {draft ? 'New conversation' : 'Conversation turn'}</>} className="conversation-center" action={selected && !continueLive ? <Badge>Recorded session</Badge> : <Badge tone="accent">Live workspace</Badge>}>
+        <div className="messages">
+          <Feedback {...session} />
+          <Feedback {...detail} />
+          {detail.data?.events.filter(event => event.event_type !== 'turn_evidence_trace').map(event => {
+            const user = event.event_type === 'user_message'
+            const reply = event.event_type === 'assistant_message'
+            if (!user && !reply) return <EventCard event={event} key={event.id} selected={selectedEvent === event.id} />
+            const Icon = user ? User : AudioWaveform
+            return <article className={'message ' + (user ? 'message-user' : 'message-aperture')} id={'event-' + event.id} key={event.id}>
+              <header><span className="message-icon"><Icon size={15} /></span><strong>{user ? 'User message' : 'APERTURE response'}</strong><time>{dateTime(event.created_at)}</time></header>
+              <p>{event.content}</p>
+              {reply && detail.data!.replies.length > 1 && <Button variant="quiet" onClick={() => setResponse(detail.data!.replies.findIndex(item => item.event.id === event.id))}><Fingerprint size={15} /> Inspect this response</Button>}
+            </article>
+          })}
+          {!turn && !active && !session.loading && <State title={selected ? 'No recorded turns' : 'Start a conversation'}>{selected ? 'This episode has no inspectable user turns.' : 'Send a message to APERTURE through local inference.'}</State>}
+          {active?.phase === 'processing' && <div className="live-activity">
+            <article className="message message-user"><header><User size={16} /><strong>User message</strong></header><p>{active.request.message}</p></article>
+            <Badge tone="warning">{active.permission ? 'Awaiting permission' : 'Processing'}</Badge>
+            {active.events.filter(event => ['tool_call', 'tool_result'].includes(event.type)).slice(-12).map(event => <div className="live-row" key={event.id}><Braces size={15} /> {label(event.type)} · {event.data.tool} {event.data.status && '· ' + label(event.data.status)}</div>)}
+          </div>}
+          {active?.phase === 'failed' && <State kind="error" title="Conversation run failed">{active.error}</State>}
+          {active?.phase === 'completed' && active.answer && (!active.turn || !detail.data?.replies.length) && <article className="message message-aperture"><header><AudioWaveform size={16} /><strong>APERTURE response</strong></header><p>{active.answer}</p></article>}
+        </div>
+        {composerEnabled && <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+          {runner.error && <div className="form-error" role="alert">{runner.error}</div>}
+          <div><textarea rows={2} aria-label="Message APERTURE" placeholder="Message APERTURE…" maxLength={16000} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!runner.isBusy) void send() } }} /><Button type="submit" variant="primary" size="icon" aria-label="Send message" disabled={!text.trim() || runner.isBusy}><ArrowUp size={18} /></Button></div>
+          <small>Enter to send · Shift+Enter for a new line</small>
+        </form>}
+      </Panel>
+      <Panel title={<><Fingerprint size={17} /> Cognitive inspector</>} className="conversation-inspector">
+        {detail.data && reply ? <TraceInspector trace={reply.trace} detail={detail.data} replyId={reply.event.id} /> : <State title="Select a response">Inspect recorded memory context and navigate to original sources.</State>}
+        {detail.data && !detail.data.replies.length && <DataUnavailable>No APERTURE response was recorded for this turn.</DataUnavailable>}
+      </Panel>
+    </div>
+  </>
+}

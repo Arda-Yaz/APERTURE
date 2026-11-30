@@ -1,0 +1,206 @@
+"""Exercise the local API with isolated data and a controlled runtime transport."""
+
+from contextlib import closing
+import asyncio
+from pathlib import Path
+import sqlite3
+import unittest
+
+from fastapi.testclient import TestClient
+
+from isolation_support import TestTemporaryDirectory
+from memory_panel_demo import create_demo_files
+from web_api import create_app
+
+
+ORIGIN = "http://127.0.0.1:8765"
+
+
+class TestRuntime:
+    def __init__(self):
+        self.decisions = []
+        self.started = []
+        self.abandoned = []
+        self.finish_stream = True
+        self.stopped = False
+
+    def start(self, **run):
+        self.started.append(run)
+        return {"session_id": "opaque-session", "run_id": "run-1"}
+
+    def events(self, session_id, run_id, after=0):
+        if (session_id, run_id) != ("opaque-session", "run-1"):
+            raise KeyError(run_id)
+        events = [
+            {"id": 1, "type": "permission", "data": {"permission_id": "p-1", "tool": "forget_memory"}},
+        ]
+        if self.finish_stream:
+            events.append({"id": 2, "type": "completed", "data": {"answer": "Recorded"}})
+        return [event for event in events if event["id"] > after]
+
+    def abandon_permissions(self, session_id, run_id):
+        self.abandoned.append((session_id, run_id))
+
+    def decide_permission(self, session_id, run_id, permission_id, allow):
+        self.decisions.append((session_id, run_id, permission_id, allow))
+
+    def decide_proposal(self, proposal_id, decision):
+        if proposal_id == "stale":
+            raise ValueError("The replacement target has changed.")
+        self.decisions.append((proposal_id, decision))
+
+    def shutdown(self):
+        self.stopped = True
+
+
+class WebApiTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(TestTemporaryDirectory()))
+        self.runtime = TestRuntime()
+
+    def client(self, *, fixtures=True):
+        if fixtures:
+            memory_db, experience_db = create_demo_files(self.directory)
+        else:
+            memory_db, experience_db = (self.directory / name for name in ("memory.db", "experience.db"))
+        self.databases = memory_db, experience_db, self.directory / "goals.db"
+        application = create_app(
+            memory_db=memory_db, experience_db=experience_db, goals_db=self.databases[2],
+            runtime=self.runtime, probe=lambda: {"status": "unavailable", "model": "test-model"},
+            dist=self.directory / "dist", evaluation_dir=self.directory / "reports",
+        )
+        return self.enterContext(TestClient(application, base_url=ORIGIN))
+
+    def auth(self, client):
+        return {"Origin": ORIGIN, "X-Aperture-Token": client.get("/api/bootstrap").json()["token"]}
+
+    def test_custom_stores_require_an_explicit_runtime(self):
+        with self.assertRaisesRegex(ValueError, "explicitly configured runtime"):
+            create_app(memory_db=self.directory / "fixture.db")
+
+    def test_missing_stores_are_unavailable_and_reads_do_not_initialize_them(self):
+        client = self.client(fixtures=False)
+        for name in ("sessions", "memories", "proposals", "episodes", "goals"):
+            self.assertEqual(client.get(f"/api/{name}").json(), {"available": False, "total": 0, "items": []})
+        self.assertIsNone(client.get("/api/overview").json()["health"]["provenance"])
+        self.assertEqual(client.get("/api/settings").json()["inference"]["status"], "unavailable")
+        self.assertFalse(any(path.exists() for path in self.databases))
+
+    def test_legacy_memory_has_a_readable_health_summary(self):
+        client = self.client(fixtures=False)
+        with closing(sqlite3.connect(self.databases[0])) as connection, connection:
+            connection.execute("CREATE TABLE memories (id TEXT, content TEXT)")
+            connection.execute("INSERT INTO memories VALUES ('legacy-1', 'Legacy evidence')")
+        health = client.get("/api/overview").json()["health"]
+        self.assertEqual(health["owners"], {"Unknown": 1})
+        self.assertIsNone(health["provenance"])
+        self.assertEqual(client.get("/api/memories/legacy-1").json()["memory"]["status"], "unknown")
+
+    def test_current_records_and_historical_traces_resolve_original_sources(self):
+        client = self.client()
+        self.assertEqual(client.get("/api/sessions", params={"q": "pazar"}).json()["total"], 1)
+        response = client.get("/api/sessions/session-new/turns/turn-recall").json()
+        trace = response["replies"][0]["trace"]
+        self.assertEqual(trace["context_memory"][0]["memory_id"], "memory-old")
+        self.assertEqual(response["indexed_memories"]["memory-old"],
+                         {"category": "preference", "related_ids": ["memory-new"]})
+        self.assertEqual({event["id"] for event in response["sources"]}, {"source-old", "source-tool"})
+        self.assertEqual(len(response["historical_excerpts"]), 2)
+        self.assertIsNone(client.get("/api/sessions/session-old/turns/turn-no-trace").json()["replies"][0]["trace"])
+        self.assertEqual(client.get("/api/sessions/session-new/turns/turn-new").json()["replies"][0]["trace"]["context_memory"], [])
+        detail = client.get("/api/memories/memory-old").json()
+        self.assertEqual(detail["memory"]["status"], "superseded")
+        self.assertEqual([memory["id"] for memory in detail["versions"]], ["memory-old", "memory-new"])
+        self.assertEqual(detail["sources"][0]["turn_id"], "turn-no-trace")
+        self.assertEqual(client.get("/api/events/source-old").json()["event_class"], "observed")
+        self.assertEqual(client.get("/api/memories", params={"status": "active"}).json()["total"], 1)
+        self.assertEqual(client.get("/api/episodes/session-new", params={"limit": 1}).json()["total"], 10)
+        graph = client.get("/api/graph").json()
+        self.assertIn({"source": "memory-new", "target": "memory-old", "type": "supersedes"}, graph["edges"])
+
+    def test_decisions_require_local_origin_and_token_and_pass_through_explicit_action(self):
+        client = self.client()
+        endpoint = "/api/proposals/proposal-waiting/decision"
+        headers = self.auth(client)
+        self.assertEqual(client.get("/api/bootstrap", headers={"host": "another-domain.test"}).status_code, 403)
+        self.assertEqual(client.get("/api/bootstrap", headers={"sec-fetch-site": "cross-site"}).status_code, 403)
+        self.assertEqual(client.post(endpoint, json={"action": "approve"}).status_code, 403)
+        unauthenticated = dict(headers, Origin="http://127.0.0.1:4000")
+        self.assertEqual(client.post(endpoint, headers=unauthenticated, json={"action": "approve"}).status_code, 403)
+        self.assertEqual(client.post(endpoint, headers=headers, json={"action": "other"}).status_code, 422)
+        self.assertEqual(client.get("/api/proposals/proposal-waiting").json()["proposal"]["status"], "pending")
+        self.assertEqual(self.runtime.decisions, [])
+        for decision in ("approve", "reject"):
+            self.assertEqual(client.post(endpoint, headers=headers, json={"action": decision}).status_code, 200)
+        self.assertEqual(self.runtime.decisions, [("proposal-waiting", "approve"), ("proposal-waiting", "reject")])
+        response = client.post("/api/proposals/stale/decision", headers=headers, json={"action": "approve"})
+        self.assertEqual(response.status_code, 409)
+
+    def test_sse_protocol_validates_input_and_supports_cursor_replay(self):
+        client = self.client(fixtures=False)
+        headers = self.auth(client)
+        self.assertEqual(client.post("/api/runs", headers=headers, json={"message": " "}).status_code, 422)
+        self.assertEqual(client.post("/api/runs", headers=headers, json={"goal_action": "run"}).status_code, 422)
+        response = client.post("/api/runs", headers=headers, json={"message": "Record this"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"session_id": "opaque-session", "run_id": "run-1"})
+        sse = "/api/runs/opaque-session/run-1/events"
+        response = client.get(sse, headers={"Last-Event-ID": "1"})
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        self.assertIn('id: 2\ndata: {"id":2,"type":"completed"', response.text)
+        self.assertNotIn("permission", response.text)
+        self.assertEqual(client.get(sse.replace("opaque-session", "another")).status_code, 404)
+        self.assertEqual(client.get(sse, headers={"Last-Event-ID": "invalid"}).status_code, 400)
+        permission = "/api/runs/opaque-session/run-1/permissions/p-1"
+        self.assertEqual(client.post(permission, headers=headers, json={"allow": "yes"}).status_code, 422)
+        self.assertEqual(client.post(permission, headers=headers, json={"allow": False}).status_code, 200)
+        self.assertIn(("opaque-session", "run-1", "p-1", False), self.runtime.decisions)
+        self.assertEqual(self.runtime.abandoned, [])
+
+    def test_disconnecting_controlling_stream_abandons_pending_permission(self):
+        client = self.client(fixtures=False)
+        self.runtime.finish_stream = False
+
+        async def disconnect():
+            delivered = asyncio.Event()
+            path = "/api/runs/opaque-session/run-1/events"
+            scope = {
+                "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1", "scheme": "http", "method": "GET", "root_path": "",
+                "path": path, "raw_path": path.encode(), "query_string": b"",
+                "headers": [(b"host", b"127.0.0.1:8765")], "server": ("127.0.0.1", 8765),
+                "client": ("127.0.0.1", 6000),
+            }
+
+            async def receive():
+                await delivered.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if b'"type":"permission"' in message.get("body", b""):
+                    delivered.set()
+
+            await asyncio.wait_for(client.app(scope, receive, send), timeout=2)
+
+        client.portal.call(disconnect)
+        self.assertEqual(self.runtime.abandoned, [("opaque-session", "run-1")])
+
+    def test_evaluations_import_preserves_mock_mode_and_metric_denominators(self):
+        client = self.client(fixtures=False)
+        self.assertEqual(client.get("/api/evaluations").json()["items"], [])
+        headers = self.auth(client)
+        result = client.post("/api/evaluations/import", headers=headers, json={
+            "actor_selector_mode": "gold_id_mock", "complete": False,
+            "groups": {"fresh": {"actor_selector": {"metrics": {
+                "recall_at_5": {"rate": 0.5, "numerator": 2, "denominator": 4},
+                "mrr_at_5": {"rate": None, "denominator": 0},
+            }}}},
+        })
+        self.assertEqual(result.status_code, 200)
+        report = result.json()
+        self.assertEqual(report["mode"], "Mocked")
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["groups"][0]["metrics"][0]["denominator"], 4)
+        self.assertEqual(report["groups"][0]["metrics"][1]["denominator"], 0)
+        self.assertEqual(client.get(f"/api/evaluations/{report['id']}").json(), report)
+        self.assertEqual(client.post("/api/evaluations/import", headers=headers, json={"cases": []}).status_code, 400)

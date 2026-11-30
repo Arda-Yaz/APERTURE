@@ -85,11 +85,11 @@ CASES = [
 
 
 def initial_system_prompt():
-    """Read main's literal messages assignment without importing/running main."""
+    """Read the shared session prompt without importing the actor runtime."""
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     tree = ast.parse(source)
-    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
-    for node in ast.walk(main):
+    initial_messages = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'initial_messages')
+    for node in ast.walk(initial_messages):
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'messages' for t in node.targets):
             return ast.literal_eval(node.value)[0]['content']
     raise ValueError('Cannot find main initial literal messages; update evaluation adapter.')

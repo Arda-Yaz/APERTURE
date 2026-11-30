@@ -1,0 +1,295 @@
+"""Run the synchronous actor outside the HTTP process, one live turn at a time."""
+
+from collections import deque
+from dataclasses import dataclass, field
+import logging
+from multiprocessing import get_context
+from multiprocessing.connection import Connection
+from threading import RLock, Thread
+from time import monotonic
+from uuid import uuid4
+
+
+LOGGER = logging.getLogger(__name__)
+PERMISSION_TIMEOUT = 90
+MAX_SESSIONS = 8
+MAX_RUNS_PER_SESSION = 8
+MAX_EVENTS_PER_RUN = 512
+TERMINAL_EVENTS = {'completed', 'failed'}
+
+
+def _actor_worker(pipe: Connection):
+    from experience import _get_store, end_episode
+    from main import execute_turn, initial_messages, open_session, prepare_turn
+    from permissions import permission_prompt
+
+    episode_id = None
+    turn_id = None
+    stopped = None
+    closing = False
+
+    def emit(kind, **data):
+        pipe.send((kind, data))
+
+    def permission(tool, target):
+        nonlocal closing
+        if closing:
+            return False
+        permission_id = uuid4().hex
+        emit('permission', permission_id=permission_id, tool=tool, target=str(target))
+        allowed = False
+        deadline = monotonic() + PERMISSION_TIMEOUT
+        while (remaining := deadline - monotonic()) > 0 and pipe.poll(remaining):
+            reply = pipe.recv()
+            if reply is None:
+                closing = True
+                break
+            elif reply.get('permission_id') == permission_id:
+                allowed = monotonic() < deadline and reply.get('allow') is True
+                break
+        emit('permission_resolved', permission_id=permission_id, allowed=allowed)
+        return allowed
+
+    def observe(append_event):
+        def wrapped(**fields):
+            nonlocal turn_id, stopped
+            event = append_event(**fields)
+            if event['turn_id']:
+                turn_id = event['turn_id']
+            if event['event_type'] == 'turn_stopped':
+                stopped = str(fields.get('content') or 'The actor stopped before a response.')
+            if event['event_type'] in {'tool_call', 'tool_result'}:
+                metadata = fields.get('metadata') or {}
+                emit(event['event_type'], event_id=event['id'], turn_id=event['turn_id'],
+                     tool=metadata.get('tool_name'), status=metadata.get('status'))
+            return event
+        return wrapped
+
+    token = permission_prompt.set(permission)
+    try:
+        while not closing and (request := pipe.recv()) is not None:
+            # Any permission decision arriving after its deadline belongs to an old prompt.
+            if 'permission_id' in request:
+                continue
+            turn_id = None
+            stopped = None
+            try:
+                if episode_id is None:
+                    messages = initial_messages(use_previous_episode=False)
+                    store = _get_store()
+                    store.append_event = observe(store.append_event)
+                    episode_id = open_session('web')
+                emit('episode', episode_id=episode_id)
+                message = request['message']
+                status, goal_id, execute = prepare_turn(message, expected_goal_id=request['goal_id'])
+                answer = execute_turn(messages, message, goal_id) if execute else status
+                if stopped:
+                    emit('failed', message=stopped, episode_id=episode_id, turn_id=turn_id)
+                else:
+                    emit('completed', answer=answer, episode_id=episode_id, turn_id=turn_id)
+            except ValueError as exc:
+                emit('failed', message=str(exc), episode_id=episode_id, turn_id=turn_id)
+            except Exception:
+                LOGGER.exception('Web conversation failed')
+                emit('failed', message='The conversation could not complete.',
+                     episode_id=episode_id, turn_id=turn_id)
+    except (EOFError, BrokenPipeError):
+        pass
+    finally:
+        permission_prompt.reset(token)
+        if episode_id is not None:
+            end_episode(reason='web_session_end')
+        pipe.close()
+
+
+@dataclass
+class Run:
+    id: str = field(default_factory=lambda: uuid4().hex)
+    events: deque = field(default_factory=lambda: deque(maxlen=MAX_EVENTS_PER_RUN))
+    pending_permission: str | None = None
+    permissions_abandoned: bool = False
+
+    def append(self, kind, data):
+        event_id = self.events[-1]['id'] + 1 if self.events else 1
+        self.events.append({'id': event_id, 'type': kind, 'data': data})
+
+
+@dataclass
+class Session:
+    pipe: Connection
+    process: object
+    runs: dict[str, Run] = field(default_factory=dict)
+
+
+class WebRuntime:
+    def __init__(self, *, worker=_actor_worker):
+        self._worker = worker
+        self._context = get_context('spawn')
+        self._lock = RLock()
+        self._sessions: dict[str, Session] = {}
+        self._active = None
+        self._listener = None
+        self._closed = False
+
+    def start(self, session_id=None, *, message, goal_id=None, goal_action=None, cycles=None):
+        if goal_action is not None:
+            if not goal_id or goal_action not in {'resume', 'run'}:
+                raise ValueError('Choose the goal and a valid execution action.')
+            if goal_action == 'run':
+                from goal_execution import validate_cycles
+                message = f'/goal run {validate_cycles(cycles)}'
+            else:
+                message = '/goal resume' + (f' {message.strip()}' if message else '')
+        elif goal_id is not None or cycles is not None:
+            raise ValueError('An explicit goal action is required.')
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError('Enter a message.')
+
+        with self._lock:
+            if self._closed or self._active is not None:
+                raise RuntimeError('Another APERTURE action is in progress.')
+            if session_id is None:
+                if len(self._sessions) >= MAX_SESSIONS:
+                    self._close_session(self._sessions.pop(next(iter(self._sessions))))
+                session_id = uuid4().hex
+                pipe, worker_pipe = self._context.Pipe()
+                process = self._context.Process(target=self._worker, args=(worker_pipe,), daemon=True)
+                try:
+                    process.start()
+                except Exception:
+                    pipe.close()
+                    raise
+                finally:
+                    worker_pipe.close()
+                self._sessions[session_id] = Session(pipe, process)
+            session = self._sessions.get(session_id)
+            if session is None or not session.process.is_alive():
+                raise KeyError('Live session is no longer available.')
+            # Keep the most recently used sessions when the worker limit is reached.
+            self._sessions[session_id] = self._sessions.pop(session_id)
+            if len(session.runs) >= MAX_RUNS_PER_SESSION:
+                session.runs.pop(next(iter(session.runs)))
+            run = Run()
+            run.append('status', {'status': 'processing'})
+            try:
+                session.pipe.send({'message': message, 'goal_id': goal_id})
+            except (EOFError, OSError) as exc:
+                raise KeyError('Live session is no longer available.') from exc
+            session.runs[run.id] = run
+            self._active = (session_id, run.id)
+            self._listener = Thread(target=self._listen, args=(session, run), daemon=True)
+            self._listener.start()
+            return {'session_id': session_id, 'run_id': run.id}
+
+    def _listen(self, session, run):
+        try:
+            while True:
+                if session.pipe.poll(0.2):
+                    kind, data = session.pipe.recv()
+                    with self._lock:
+                        if kind == 'permission':
+                            run.pending_permission = data['permission_id']
+                            if run.permissions_abandoned:
+                                self._send_permission(session, run, False)
+                                continue
+                        elif kind == 'permission_resolved':
+                            run.pending_permission = None
+                        run.append(kind, data)
+                        if kind in TERMINAL_EVENTS:
+                            self._active = None
+                            return
+                elif not session.process.is_alive():
+                    raise EOFError
+        except (EOFError, OSError, RuntimeError, ValueError):
+            with self._lock:
+                run.pending_permission = None
+                run.append('failed', {'message': 'The APERTURE worker disconnected.'})
+                self._active = None
+
+    def _run(self, session_id, run_id):
+        session = self._sessions.get(session_id)
+        if session is None or run_id not in session.runs:
+            raise KeyError('Run is no longer available.')
+        return session, session.runs[run_id]
+
+    def events(self, session_id, run_id, after=0):
+        with self._lock:
+            _, run = self._run(session_id, run_id)
+            return [event for event in run.events if event['id'] > after]
+
+    def decide_permission(self, session_id, run_id, permission_id, allow):
+        with self._lock:
+            session, run = self._run(session_id, run_id)
+            if (self._active != (session_id, run_id) or run.permissions_abandoned
+                    or run.pending_permission != permission_id):
+                raise RuntimeError('This permission request is no longer pending.')
+            self._send_permission(session, run, allow)
+
+    def abandon_permissions(self, session_id, run_id):
+        with self._lock:
+            session, run = self._run(session_id, run_id)
+            run.permissions_abandoned = True
+            if run.pending_permission:
+                self._send_permission(session, run, False)
+
+    @staticmethod
+    def _send_permission(session, run, allow):
+        request = {'permission_id': run.pending_permission, 'allow': allow}
+        run.pending_permission = None
+        try:
+            session.pipe.send(request)
+        except (EOFError, OSError) as exc:
+            raise RuntimeError('The permission request has expired.') from exc
+
+    def decide_proposal(self, proposal_id, decision):
+        from experience import end_episode, get_current_episode_id, start_episode
+        from main import decide_memory_proposal, get_memory_store
+
+        with self._lock:
+            if self._closed or self._active is not None:
+                raise RuntimeError('Wait for APERTURE to finish the current action.')
+            if decision not in {'approve', 'reject'}:
+                raise ValueError('Choose approve or reject.')
+            proposal = get_memory_store().get_pending_user_memory(proposal_id)
+            if proposal is None:
+                raise KeyError('Unknown pending memory ID.')
+            if proposal['status'] != 'pending':
+                if proposal['status'] == {'approve': 'approved', 'reject': 'rejected'}[decision]:
+                    return proposal
+                raise RuntimeError('The proposal has already been decided.')
+            if get_current_episode_id(create_if_missing=False) is not None:
+                raise RuntimeError('The approval session is already active.')
+            start_episode(metadata={'interface': 'web', 'purpose': 'memory_review'})
+            try:
+                return decide_memory_proposal(proposal_id, decision)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            finally:
+                end_episode(reason='memory_review_complete')
+
+    @staticmethod
+    def _close_session(session):
+        try:
+            session.pipe.send(None)
+        except (EOFError, OSError):
+            pass
+        session.process.join(timeout=2)
+        if session.process.is_alive():
+            session.process.terminate()
+            session.process.join(timeout=2)
+        session.pipe.close()
+        session.process.close()
+
+    def shutdown(self):
+        with self._lock:
+            self._closed = True
+            if self._active is not None:
+                try:
+                    self.abandon_permissions(*self._active)
+                except RuntimeError:
+                    pass
+            sessions = tuple(self._sessions.values())
+        for session in sessions:
+            self._close_session(session)
+        if self._listener is not None:
+            self._listener.join(timeout=2)

@@ -45,6 +45,22 @@ def _pending_memory_details(proposal: dict) -> str:
     return '\n'.join(lines)
 
 
+def decide_memory_proposal(proposal_id: str, action: str, *, observed_command: str | None = None) -> dict:
+    """Apply an explicit decision with the observed command expected by the store."""
+    if action not in {'approve', 'reject'}:
+        raise ValueError('Choose approve or reject.')
+    store = get_memory_store()
+    if store.get_pending_user_memory(proposal_id) is None:
+        raise ValueError('Unknown pending memory ID.')
+    event = record_event(
+        event_type='user_command', event_class='observed', actor='arda',
+        content=observed_command or f'/memory {action} {proposal_id}',
+    )
+    decide = (store.approve_pending_user_memory if action == 'approve'
+              else store.reject_pending_user_memory)
+    return decide(proposal_id, decision_event_id=event['id'])
+
+
 def handle_memory_command(command: str) -> str:
     """Handle explicit local decisions without sending candidate text to a model."""
     parts = command.strip().split()
@@ -55,31 +71,22 @@ def handle_memory_command(command: str) -> str:
             return 'No pending user memories.'
         return '\n\n'.join(_pending_memory_details(item) for item in pending)
     if len(parts) == 3 and parts[1] in {'show', 'approve', 'reject'}:
-        store = get_memory_store()
-        proposal = store.get_pending_user_memory(parts[2])
-        if proposal is None:
-            raise ValueError('Unknown pending memory ID.')
         if parts[1] == 'show':
+            proposal = get_memory_store().get_pending_user_memory(parts[2])
+            if proposal is None:
+                raise ValueError('Unknown pending memory ID.')
             return _pending_memory_details(proposal)
-        decision_event = record_event(
-            event_type='user_command', event_class='observed',
-            actor='arda', content=command.strip())
+        decided = decide_memory_proposal(parts[2], parts[1], observed_command=command.strip())
         if parts[1] == 'approve':
-            decided = store.approve_pending_user_memory(
-                parts[2], decision_event_id=decision_event['id'])
             return (f"Approved memory {parts[2]} as "
                     f"{decided['resulting_memory_id']}.")
-        decided = store.reject_pending_user_memory(
-            parts[2], decision_event_id=decision_event['id'])
         return f"Rejected memory {decided['id']}."
     raise ValueError(usage)
 
 
-def main():
-    print('Inference settings:', resolved_inference_settings())
-    print('Tool permission mode:', MODE)
+def initial_messages(*, use_previous_episode=True):
     previous_episode_id = (
-        get_latest_episode_id()
+        get_latest_episode_id() if use_previous_episode else None
     )
 
     previous_session_context = (
@@ -148,6 +155,43 @@ def main():
             + previous_session_context
         )
 
+    return messages
+
+
+def open_session(interface: str) -> str:
+    return start_episode(metadata={
+        'interface': interface,
+        'model': MODEL,
+        'experimental_cognition': {
+            'dynamic_self': ENABLE_DYNAMIC_SELF,
+            'relationship': ENABLE_RELATIONSHIP,
+            'self_consolidation': ENABLE_SELF_CONSOLIDATION,
+        },
+    })
+
+
+def prepare_turn(user_input: str, *, expected_goal_id: str | None = None):
+    """Resolve explicit commands before offering user content to the actor."""
+    if user_input.strip().startswith('/memory'):
+        return handle_memory_command(user_input), None, False
+    if user_input.strip().split(maxsplit=1)[0:1] == ['/goal']:
+        status, goal_id = handle_goal_command(user_input, expected_goal_id=expected_goal_id)
+        return status, goal_id, goal_id is not None
+    return None, None, True
+
+
+def execute_turn(messages, user_input: str, goal_id: str | None):
+    messages.append({'role': 'user', 'content': user_input})
+    if goal_id is not None and user_input.strip().split()[1] == 'run':
+        return run_goal(messages, persistent_goal_id=goal_id,
+                        cycles=int(user_input.strip().split()[2]))
+    return chat(messages, persistent_goal_id=goal_id)
+
+
+def main():
+    print('Inference settings:', resolved_inference_settings())
+    print('Tool permission mode:', MODE)
+    messages = initial_messages()
     unfinished = get_store().unfinished()
     if unfinished:
         print("Unfinished persistent work:\n" + goal_summary(unfinished['id']))
@@ -158,26 +202,7 @@ def main():
         print(f"{len(pending_memories)} pending user memory proposal(s). "
               "Use /memory list to review them; startup approves none.\n")
 
-    start_episode(
-        metadata={
-            "interface":
-                "cli",
-
-            "model":
-                MODEL,
-
-            "experimental_cognition": {
-                "dynamic_self":
-                    ENABLE_DYNAMIC_SELF,
-
-                "relationship":
-                    ENABLE_RELATIONSHIP,
-
-                "self_consolidation":
-                    ENABLE_SELF_CONSOLIDATION,
-            },
-        }
-    )
+    open_session('cli')
 
 
     exit_reason = (
@@ -207,30 +232,15 @@ def main():
 
                 break
 
-            if user_input.strip().startswith('/memory'):
-                try:
-                    status = handle_memory_command(user_input)
-                except ValueError as exc:
-                    status = str(exc)
-                print(f"\nAPERTURE > {status}\n")
+            try:
+                status, execution_goal_id, execute = prepare_turn(user_input)
+            except ValueError as exc:
+                print(f"\nAPERTURE > {exc}\n")
                 continue
-
-            if user_input.strip().split(maxsplit=1)[0:1] == ['/goal']:
-                try:
-                    status, execution_goal_id = handle_goal_command(user_input)
-                except ValueError as exc:
-                    print(f"\nAPERTURE > {exc}\n")
-                    continue
+            if status is not None:
                 print(f"\nAPERTURE > {status}\n")
-                if execution_goal_id is None:
-                    continue
-            else:
-                execution_goal_id = None
-
-            messages.append({
-                "role": "user",
-                "content": user_input,
-            })
+            if not execute:
+                continue
 
             print(
                 "\nAPERTURE > ",
@@ -238,15 +248,7 @@ def main():
                 flush=True,
             )
 
-            if execution_goal_id is not None and user_input.strip().split()[1] == 'run':
-                answer = run_goal(
-                    messages, persistent_goal_id=execution_goal_id,
-                    cycles=int(user_input.strip().split()[2]),
-                )
-            else:
-                answer = chat(
-                    messages, persistent_goal_id=execution_goal_id,
-                )
+            answer = execute_turn(messages, user_input, execution_goal_id)
 
             print(answer)
             print()
