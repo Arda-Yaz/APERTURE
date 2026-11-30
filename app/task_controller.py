@@ -10,7 +10,7 @@ ollama_chat = role_chat('task_controller')
 from workspace import evidence_context
 
 MODEL = resolve_inference_settings('task_controller').model
-EXCLUDED_TOOLS = {'checkpoint_goal', 'recall_recent_activity', 'search_memory'}
+EXCLUDED_TOOLS = {'checkpoint_goal', 'recall_recent_activity', 'search_memory', 'search_experience'}
 FILE_OPERATIONS = {
     'read': {'read_file', 'read_source', 'snapshot_text'},
     'write': {'write_file', 'create_text', 'update_text'},

@@ -13,6 +13,8 @@ import sqlite3
 import unicodedata
 import uuid
 
+from turn_evidence import MemoryEvidenceText, memory_reference
+
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DB_PATH = DATA_DIR / "aperture_memory.db"
@@ -295,6 +297,12 @@ def _memory_row_to_dict(
     )
 
     return data
+
+
+class MemorySearchResults(list):
+    def __init__(self, records, *, selection_path):
+        super().__init__(records)
+        self.selection_path = selection_path
 
 
 class MemoryStore:
@@ -1612,7 +1620,7 @@ class MemoryStore:
             ).fetchall()
 
         if not rows:
-            return []
+            return MemorySearchResults((), selection_path='no_active_records')
 
         records = [_memory_row_to_dict(row) for row in rows]
         documents = {record['id']: _tokenize(record['content']) for record in records}
@@ -1653,7 +1661,8 @@ class MemoryStore:
             return result
 
         if selector is None:
-            return reload_originals(record['id'] for record in fallback[:limit])
+            return MemorySearchResults(reload_originals(record['id'] for record in fallback[:limit]),
+                                       selection_path='lexical')
 
         # A bounded supplied-record selector supports paraphrases/translation.
         # It selects IDs, never writes generated facts into memory. Current-query
@@ -1673,7 +1682,7 @@ class MemoryStore:
             excerpt['content'] = record['content'][:500]
             excerpt['content_truncated'] = len(record['content']) > 500
             amount = len(json.dumps(excerpt, ensure_ascii=False).encode('utf-8'))
-            if len(pool) >= _RETRIEVAL_CANDIDATE_LIMIT or size + amount > _RETRIEVAL_CANDIDATE_BYTES:
+            if size + amount > _RETRIEVAL_CANDIDATE_BYTES:
                 continue
             size += amount
             pool.append(excerpt)
@@ -1685,9 +1694,10 @@ class MemoryStore:
             supplied = {item['id']: item for item in pool}
             if len(set(selected)) != len(selected) or any(item not in supplied for item in selected):
                 raise ValueError('Unsupplied retrieval ID')
-            return reload_originals(selected)
+            return MemorySearchResults(reload_originals(selected), selection_path='semantic')
         except Exception:
-            return reload_originals(record['id'] for record in fallback[:limit])
+            return MemorySearchResults(reload_originals(record['id'] for record in fallback[:limit]),
+                                       selection_path='lexical_fallback')
 
 
     def top_memories(
@@ -2207,8 +2217,10 @@ def search_memory(
             limit=limit,
         )
 
+        selection_path = getattr(results, 'selection_path', None)
         if not results:
-            return "MEMORY_SEARCH: No matching memories."
+            return MemoryEvidenceText('MEMORY_SEARCH: No matching memories.',
+                                      selection_path=selection_path)
 
         lines = []
 
@@ -2220,7 +2232,8 @@ def search_memory(
                 f"{memory['content']}"
             )
 
-        return "\n".join(lines)
+        return MemoryEvidenceText('\n'.join(lines), selection_path=selection_path,
+                                  memory_references=map(memory_reference, results))
 
     except Exception as error:
         return (
@@ -2389,10 +2402,11 @@ def build_actor_memory_context(
 
     if not memories:
 
-        return (
+        return MemoryEvidenceText(
             "<ACTOR_MEMORY>\n"
             "No relevant prior memory available.\n"
-            "</ACTOR_MEMORY>"
+            "</ACTOR_MEMORY>",
+            selection_path=getattr(relevant_memories, 'selection_path', None),
         )
 
     lines = [
@@ -2425,8 +2439,8 @@ def build_actor_memory_context(
         "</ACTOR_MEMORY>"
     )
 
-    return "\n".join(
-        lines
-    )
+    return MemoryEvidenceText('\n'.join(lines),
+                              selection_path=getattr(relevant_memories, 'selection_path', None),
+                              memory_references=map(memory_reference, memories))
 
 

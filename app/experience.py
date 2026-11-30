@@ -2,10 +2,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import json
+import re
 import sqlite3
 import uuid
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,22 @@ VALID_EVENT_CLASSES = {
 
 MAX_EVENT_CONTENT_LENGTH = 100_000
 MAX_METADATA_STRING_LENGTH = 20_000
+
+_EXPERIENCE_SEARCH_SOURCES = {
+    "user_message": ("user", {"arda", "user"}),
+    "assistant_message": ("aperture", {"aperture", "assistant"}),
+    "tool_call": ("aperture", {"aperture"}),
+    "tool_result": ("tool", {"tool"}),
+}
+_EXPERIENCE_SEARCH_FILTERS = {
+    "any": tuple(_EXPERIENCE_SEARCH_SOURCES),
+    "user": ("user_message",),
+    "aperture": ("assistant_message",),
+    "tool": ("tool_call", "tool_result"),
+}
+_RECORDED_TOOL_STATUSES = {
+    "ok", "error", "blocked", "permission_denied", "rejected", "conflict", "not_found",
+}
 
 
 SENSITIVE_METADATA_KEYS = {
@@ -233,26 +250,31 @@ class ExperienceStore:
     def __init__(
         self,
         db_path: Path = DB_PATH,
+        *,
+        initialize: bool = True,
     ):
         self.db_path = db_path
 
-        self.db_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+        if initialize:
+            self.db_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
 
-        self._initialize_database()
+            self._initialize_database()
 
 
     @contextmanager
     def _connect(
         self,
+        *,
+        read_only: bool = False,
     ):
-        connection = (
-            sqlite3.connect(
-                self.db_path
-            )
-        )
+        if read_only:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True)
+        else:
+            connection = sqlite3.connect(self.db_path)
 
         connection.row_factory = (
             sqlite3.Row
@@ -727,6 +749,117 @@ class ExperienceStore:
         ]
 
 
+    def find_observed_experience(
+        self,
+        *,
+        pattern: re.Pattern,
+        event_types: tuple[str, ...],
+        current_episode_id: str | None,
+        episode_id: str,
+        date_from: str,
+        date_to: str,
+    ) -> list[dict]:
+        """Find up to five newest authorized matches without changing the history."""
+        placeholders = ", ".join("?" for _ in event_types)
+        where = ["event.event_class = 'observed'", f"event.event_type IN ({placeholders})"]
+        parameters = list(event_types)
+        for value, predicate in (
+            (current_episode_id, "event.episode_id <> ?"),
+            (episode_id, "event.episode_id = ?"),
+            (date_from, "substr(event.created_at, 1, 10) >= ?"),
+            (date_to, "substr(event.created_at, 1, 10) <= ?"),
+        ):
+            if value:
+                where.append(predicate)
+                parameters.append(value)
+
+        matches = []
+        with self._connect(read_only=True) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT event.id, event.episode_id, event.turn_id, event.event_type,
+                       event.actor, event.created_at, event.metadata_json,
+                       previous.metadata_json AS call_metadata_json,
+                       CASE WHEN event.event_type IN ('user_message', 'assistant_message')
+                            THEN event.content END AS message
+                FROM events AS event
+                LEFT JOIN events AS previous
+                    ON event.event_type = 'tool_result'
+                    AND previous.seq = event.seq - 1
+                    AND previous.episode_id = event.episode_id
+                    AND previous.turn_id = event.turn_id
+                    AND previous.event_class = 'observed'
+                    AND previous.event_type = 'tool_call'
+                    AND previous.actor = 'aperture'
+                WHERE {' AND '.join(where)}
+                ORDER BY event.seq DESC
+                """,
+                parameters,
+            )
+            for row in rows:
+                match = _experience_search_match(row, pattern)
+                if match is None:
+                    continue
+                matches.append(match)
+                if len(matches) == 5:
+                    break
+        return matches
+
+
+def _historical_tool_summary(row: sqlite3.Row) -> dict | None:
+    from permissions import historical_tool_visible
+
+    metadata = _decode_metadata(row["metadata_json"])
+    is_call = row["event_type"] == "tool_call"
+    call_metadata = metadata if is_call else _decode_metadata(row["call_metadata_json"])
+    name = metadata.get("tool_name")
+    if (not isinstance(name, str) or name != call_metadata.get("tool_name")
+            or not historical_tool_visible(name, call_metadata.get("arguments"))):
+        return None
+
+    recorded = metadata.get("status")
+    status = None if is_call else "unknown"
+    if not is_call and isinstance(recorded, str) and recorded in _RECORDED_TOOL_STATUSES:
+        status = recorded
+    return {"tool_name": name, "tool_status": status}
+
+
+def _experience_search_match(row: sqlite3.Row, pattern: re.Pattern) -> dict | None:
+    event_type = row["event_type"]
+    speaker, actors = _EXPERIENCE_SEARCH_SOURCES[event_type]
+    if row["actor"] not in actors:
+        return None
+
+    fields = {}
+    text = row["message"]
+    if text is None:
+        summary = _historical_tool_summary(row)
+        if summary is None:
+            return None
+        fields = summary
+        text = fields["tool_name"]
+        if fields["tool_status"] is not None:
+            text += f" [{fields['tool_status']}]"
+
+    found = pattern.search(text)
+    if found is None:
+        return None
+
+    start = max(0, found.start() - 100)
+    end = min(len(text), start + 400)
+    return {
+        "event_id": row["id"],
+        "episode_id": row["episode_id"],
+        "turn_id": row["turn_id"],
+        "created_at": row["created_at"],
+        "event_type": event_type,
+        "speaker": speaker,
+        "snippet": text[start:end],
+        "snippet_truncated": start > 0 or end < len(text),
+        **fields,
+    }
+
+
 def _row_to_event(
     row: sqlite3.Row,
 ) -> dict:
@@ -843,6 +976,54 @@ def get_current_episode_id(
         return ensure_episode()
 
     return None
+
+
+def search_observed_experience(
+    query: str,
+    speaker: str = "any",
+    date_from: str = "",
+    date_to: str = "",
+    episode_id: str = "",
+) -> dict:
+    """Search prior observed messages and authorized tool activity metadata."""
+    if not isinstance(query, str) or "\x00" in query or not 1 <= len(query.strip()) <= 160:
+        return _experience_search_unsupported("Use a literal search phrase of 1 to 160 characters.")
+    if not isinstance(speaker, str) or speaker not in _EXPERIENCE_SEARCH_FILTERS:
+        return _experience_search_unsupported("Choose speaker any, user, aperture, or tool.")
+    if not isinstance(episode_id, str) or len(episode_id) > 100 or "\x00" in episode_id:
+        return _experience_search_unsupported("Use an exact prior episode ID or omit that filter.")
+    try:
+        for value in (date_from, date_to):
+            if value != "" and date.fromisoformat(value).isoformat() != value:
+                raise ValueError("Noncanonical date")
+    except (TypeError, ValueError):
+        return _experience_search_unsupported("Use UTC dates in YYYY-MM-DD format.")
+    if date_from and date_to and date_from > date_to:
+        return _experience_search_unsupported("The starting date must be no later than the ending date.")
+
+    store = _STORE or ExperienceStore(DB_PATH, initialize=False)
+    matches = []
+    if store.db_path.is_file():
+        try:
+            matches = store.find_observed_experience(
+                pattern=re.compile(re.escape(query.strip()), re.IGNORECASE),
+                event_types=_EXPERIENCE_SEARCH_FILTERS[speaker],
+                current_episode_id=get_current_episode_id(create_if_missing=False),
+                episode_id=episode_id,
+                date_from=date_from,
+                date_to=date_to,
+            )
+        except sqlite3.Error:
+            return _experience_search_unsupported("Stored experience is unavailable for search.")
+    if not matches:
+        return {"status": "no_results", "matches": [],
+                "message": "No matching eligible observations were found in prior sessions."}
+    return {"status": "ok", "matches": matches,
+            "message": "These prior observations describe recorded events at their original times."}
+
+
+def _experience_search_unsupported(message: str) -> dict:
+    return {"status": "unsupported", "matches": [], "message": message}
 
 
 def end_episode(
@@ -1467,11 +1648,8 @@ def recall_recent_activity(
             )
         )
 
-        # Introspection should not report itself.
-        if (
-            tool_name
-            == "recall_recent_activity"
-        ):
+        # Introspection should omit recall operations and their copied excerpts.
+        if tool_name in ("recall_recent_activity", "search_experience"):
             continue
 
         event_type = (
@@ -1756,7 +1934,7 @@ def recent_tool_observations(*, limit: int = 6, max_chars: int = 7000) -> list[d
                 or call.get('turn_id') != result.get('turn_id')
                 or result.get('seq') != call.get('seq', -2) + 1
                 or tool != result.get('metadata', {}).get('tool_name')
-                or tool in {'recall_recent_activity', 'checkpoint_goal', 'search_memory'}):
+                or tool in {'recall_recent_activity', 'checkpoint_goal', 'search_memory', 'search_experience'}):
             continue
         pair = json.loads(evidence_context(call, result, max_chars=2500))
         pair['source_content_chars'] = len(result.get('content', ''))

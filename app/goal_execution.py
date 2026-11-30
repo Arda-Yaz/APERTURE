@@ -75,7 +75,7 @@ class ExecutionSession:
             self.stop({'permission_denied': 'permission denied', 'blocked': 'action blocked; reconciliation may be required', 'conflict': 'workspace conflict; no effects', 'rejected': 'workspace write rejected; no effects'}
                       .get(status, 'tool error; mutation effects may require reconciliation'))
             return
-        if tool_name in {'checkpoint_goal', 'recall_recent_activity', 'search_memory'}:
+        if tool_name in {'checkpoint_goal', 'recall_recent_activity', 'search_memory', 'search_experience'}:
             return
         digest = hashlib.sha256(str(result).encode('utf-8')).hexdigest()
         key = (action_key(tool_name, arguments), digest)

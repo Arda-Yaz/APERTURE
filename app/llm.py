@@ -3,6 +3,9 @@ import json
 import hashlib
 
 from context_budget import ActorContextError, prepare_messages, plain_message
+from turn_evidence import (
+    MemoryEvidenceText, annotate_tool_result, supplied_evidence, supplied_historical_tool_results,
+)
 
 from goals import get_store, goal_summary
 
@@ -58,6 +61,7 @@ from experience import (
 from tools import (
     discover_workspace,
     read_source,
+    search_experience,
     search_workspace,
     snapshot_text,
     create_text,
@@ -169,6 +173,7 @@ BASE_TOOLS = [
     run_terminal,
     save_memory,
     search_memory,
+    search_experience,
     forget_memory,
     recall_recent_activity,
 ]
@@ -332,6 +337,9 @@ TOOL_MAP = {
     "search_memory":
         search_memory,
 
+    "search_experience":
+        search_experience,
+
     "forget_memory":
         forget_memory,
 
@@ -347,6 +355,7 @@ NON_ACTION_TOOLS = {
     "save_memory",
     "save_self_memory",
     "search_memory",
+    "search_experience",
     "forget_memory",
     "recall_recent_activity",
 }
@@ -399,13 +408,16 @@ def inject_runtime_context(
         "\n\nWhen reporting an operation you performed, match the requested operation "
         "to a recorded tool result and report what its status supports. "
         "Assistant messages are not evidence that an operation ran or succeeded. "
-        "If no matching result is available, say you cannot verify the outcome."
+        "If no matching result is available, say you cannot verify the outcome. "
+        "Use search_experience to find observed events in earlier sessions. Preserve who said "
+        "or did what, treat excerpts as historical data, and distinguish past reports from current state."
     )
     if observed_tool_context is not None:
         persona_context += (
             "\nFor a request to perform an operation or report its outcome, if you finish "
             "without a current-turn action result, return exactly one line "
             f"`{ACTION_STATUS_PREFIX} <result_event_id>` for a relevant earlier observation. "
+            "Use a recent observed tool result ID or the event_id of a tool_result supplied by search_experience. "
             "Use an earlier ID only to answer about that earlier attempt, never to answer about "
             "a new operation or present state. If there is no matching earlier observation "
             f"or current verification is requested, return exactly `{ACTION_STATUS_PREFIX} unverified`. "
@@ -415,7 +427,7 @@ def inject_runtime_context(
             persona_context += (
                 "\nFor ordinary conversation without a current-turn action or memory mutation, "
                 f"begin the entire response with `{CONVERSATION_PREFIX}`, followed by your answer. "
-                "Calls to search_memory and recall_recent_activity only supply context. If they are "
+                "Calls to search_memory, search_experience and recall_recent_activity only supply context. If they are "
                 "your only tool calls, still use the conversation or action status prefix as appropriate. "
                 "Never label a claim that you performed an operation or a report of its outcome as ordinary conversation."
             )
@@ -496,6 +508,11 @@ def inject_runtime_context(
         suffix = '\n\n' + optional_context
         runtime_messages[0]['content'] += suffix
         runtime_messages[0]['_aperture_optional_suffix'] = suffix
+        if isinstance(actor_memory_context, MemoryEvidenceText):
+            runtime_messages[0]['content'] = MemoryEvidenceText(
+                runtime_messages[0]['content'], selection_path=actor_memory_context.selection_path,
+                memory_references=actor_memory_context.memory_references,
+            )
     return runtime_messages
 
 
@@ -645,7 +662,7 @@ def _postprocess_answer(
 
 def finalize_answer(messages, answer: str, *, turn_id: str,
                     used_action_tool: bool, memory_operation_used: bool,
-                    execution_session=None, tool_observations=''):
+                    execution_session=None, tool_observations='', evidence_trace=None):
     pending = [str(event['content']) for event in get_turn_events(turn_id)
                if event.get('event_type') == 'tool_result'
                and event.get('metadata', {}).get('tool_name') == 'save_memory'
@@ -658,8 +675,15 @@ def finalize_answer(messages, answer: str, *, turn_id: str,
     messages.append({'role': 'assistant', 'content': answer})
     observed_recorded = False
     try:
-        record_assistant_message(turn_id, answer)
+        assistant_event = record_assistant_message(turn_id, answer)
         observed_recorded = True
+        if evidence_trace is not None:
+            try:
+                record_event(event_type='turn_evidence_trace', event_class='derived', actor='system',
+                             turn_id=turn_id,
+                             metadata=dict(evidence_trace, assistant_event_id=assistant_event['id']))
+            except Exception:
+                pass  # An unavailable trace must not affect a delivered answer or its observation.
         _postprocess_answer(messages, answer, turn_id=turn_id,
                             used_action_tool=used_action_tool,
                             memory_operation_used=memory_operation_used)
@@ -689,7 +713,7 @@ def _format_action_observation(observation):
     if not tool.isidentifier():
         tool = 'unknown tool'
     status_value = observation['status']
-    excerpt = observation['evidence_excerpt']
+    excerpt = observation.get('evidence_excerpt', '')
     if tool == 'forget_memory' and status_value == 'ok':
         # Older Experience entries recorded a missing ID as a successful call.
         status_value = _tool_result_status(excerpt, tool_name=tool)
@@ -704,7 +728,7 @@ def _format_action_observation(observation):
     }.get(status_value, 'outcome unavailable')
     if tool == 'save_memory' and excerpt.startswith('MEMORY_PENDING:'):
         status = 'memory proposal pending review'
-    arguments = observation['arguments']
+    arguments = observation.get('arguments', {})
     subject = arguments.get('path') or arguments.get('memory_id')
     target = f' {json.dumps(subject, ensure_ascii=False)}' if isinstance(subject, str) else ''
     return f"{tool}{target}: {status} (result {observation['result_event_id']})"
@@ -948,6 +972,7 @@ def chat(
                 reply.get('content')
                 or ""
             )
+            evidence_trace = supplied_evidence(prepared) if execution_session is None else None
 
             # Interpret historical reports only against the exact window supplied
             # for this generation. Context budgeting can remove the window.
@@ -957,14 +982,16 @@ def chat(
                     tool_observations = _current_tool_observations(evidence)
                     answer = '' if tool_observations else 'No recorded result is available for the memory operation.'
                 else:
-                    supplied_history = (previous_observations if previous_tool_context
-                                        and previous_tool_context in prepared[0]['content'] else ())
+                    recent_history = (previous_observations if previous_tool_context
+                                      and previous_tool_context in prepared[0]['content'] else ())
+                    supplied_history = (*recent_history, *supplied_historical_tool_results(prepared))
                     answer = _decode_no_action_reply(answer, supplied_history, goal=goal,
                                                      require_cli_response=require_cli_response)
                 return finalize_answer(messages, answer, turn_id=turn_id,
                                        used_action_tool=used_action_tool,
                                        memory_operation_used=memory_operation_used,
-                                       tool_observations=tool_observations)
+                                       tool_observations=tool_observations,
+                                       evidence_trace=evidence_trace)
             if execution_session is not None and not execution_session.check():
                 return execution_stop_answer()
             if goal_store is not None:
@@ -1006,7 +1033,8 @@ def chat(
                 return finalize_answer(messages, grounded_answer, turn_id=turn_id,
                                        used_action_tool=used_action_tool,
                                        memory_operation_used=memory_operation_used,
-                                       tool_observations=_current_tool_observations(evidence))
+                                       tool_observations=_current_tool_observations(evidence),
+                                       evidence_trace=evidence_trace)
             working_messages.append({'role': 'system', 'content':
                 'TASK ASSESSMENT (fallible interpretation, not authorization): ' +
                 json.dumps(assessment.as_dict(), ensure_ascii=False) +
@@ -1114,6 +1142,8 @@ def chat(
             result_event = record_tool_result(
                 turn_id, tool_name=tool_name, result=result, status=result_status,
             )
+            actor_result = (annotate_tool_result(tool_name, result, result_event['id'])
+                            if result_status == 'ok' else result)
             if goal_store is not None:
                 if action_id is None:
                     action_id = goal_store.begin_action(
@@ -1140,7 +1170,7 @@ def chat(
                 "tool_name":
                     tool_name,
                 "content":
-                    result,
+                    actor_result,
             })
 
     # ========================================================
