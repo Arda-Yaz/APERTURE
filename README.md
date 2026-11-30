@@ -12,7 +12,7 @@ Ask APERTURE to remember a recurring preference. Use `/memory list` to see the p
 
 ## Quickstart
 
-On Windows, install Python 3.12 and start [Ollama](https://ollama.com/download/windows). Run these commands in PowerShell:
+On Windows, install Python 3.12, Node.js 22.12+, and pnpm 10. Start Ollama and run these commands in PowerShell.
 
 ```powershell
 git clone https://github.com/Arda-Yaz/APERTURE.git
@@ -21,15 +21,35 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip check
 ollama pull qwen3.5:4b
-.\.venv\Scripts\python.exe -B app\main.py
+Push-Location web
+pnpm install --frozen-lockfile
+pnpm build
+Pop-Location
+& '.\Start APERTURE.cmd'
 ```
 
-At the `You >` prompt, try `Remember that I prefer the Atlas project weekly summary on Friday.` Then run `/memory list`. Use `exit` to close the session. The default endpoint is local and the model can be configured per inference role. [Installation and configuration](docs/INSTALLATION.md)
+Open Conversations to start a local session. Try asking APERTURE to remember that you prefer the Atlas project weekly summary on Friday, then open Approval Queue to review the proposal and its source. [Installation and configuration](docs/INSTALLATION.md)
+
+## CLI and desktop viewer
+
+Use the CLI for terminal interaction or the desktop viewer for read-only inspection. Choose a session and turn in the viewer to see the recorded reply and available source events.
+
+```powershell
+.\.venv\Scripts\python.exe -B app\main.py
+.\.venv\Scripts\python.exe -B app\memory_panel.py
+```
+
+The actor can search prior observed conversations with `search_experience`. Results carry their original speaker, time, and event ID. The workspace and desktop viewer link recorded retrieval to its sources. [Memory system handoff and verification](docs/BELLEK_HANDOFF.md)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
+    Browser --> API
+    API --> Actor
+    API --> Memory
+    API --> Experience
+    API --> Goals
     CLI --> Actor
     Actor <--> Ollama
     Actor --> Permissions

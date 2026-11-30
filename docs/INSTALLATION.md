@@ -1,6 +1,6 @@
 # Installation and verification
 
-APERTURE is a Windows-first Python application. The development baseline uses Python 3.10 or newer and a local Ollama service. The Python packages are listed in `requirements.txt`; Ollama models are installed separately.
+APERTURE is a Windows-first local application. Build the web workspace with Node.js 22.12+ and pnpm 10. The backend uses Python 3.12 and local Ollama. Python packages are listed in `requirements.txt` and Ollama models are installed separately.
 
 ## Set up Python
 
@@ -32,6 +32,20 @@ model selected for each role you use.
 The model download is needed for interactive use. The automated tests do not need a running Ollama service and block unmocked model calls.
 
 ## Run and verify
+
+Build the web client once from the repository root.
+
+```powershell
+Push-Location web
+pnpm install --frozen-lockfile
+pnpm build
+Pop-Location
+& '.\Start APERTURE.cmd'
+```
+
+You can also double-click **Start APERTURE.cmd**. The launcher opens the workspace after the server binds to `http://127.0.0.1:8765`. Keep its console open while using the workspace and press Ctrl+C there to stop it. Use `--port 8766` if the default port is occupied, or `--no-browser` to start the server alone.
+
+Use the CLI or run the isolated regressions with the following commands.
 
 ```powershell
 .\.venv\Scripts\python.exe -B app\main.py
