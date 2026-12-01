@@ -39,7 +39,11 @@ def tool_schemas(tools):
 
 
 def estimate_request(messages, tools=None):
-    payload = {'messages': messages, 'tools': tool_schemas(tools)}
+    return _estimate_request(messages, tool_schemas(tools))
+
+
+def _estimate_request(messages, schemas):
+    payload = {'messages': messages, 'tools': schemas}
     return len(json.dumps(payload, ensure_ascii=False, default=str).encode('utf-8')) + 256 + 32 * len(messages)
 
 
@@ -50,6 +54,7 @@ def prepare_messages(messages, tools=None, options=None):
     if num_ctx <= 0 or num_predict <= 0 or num_predict >= num_ctx:
         raise ActorContextError('Actor requires positive num_ctx and a smaller positive num_predict.')
     messages = [plain_message(message) for message in messages]
+    schemas = tool_schemas(tools)
     # Only runtime context explicitly marked by our caller is optional. System
     # instructions, including permission/controller instructions, stay whole.
     optional = []
@@ -71,7 +76,7 @@ def prepare_messages(messages, tools=None, options=None):
     def render():
         return [message for i, message in enumerate(messages) if i in kept]
     def fits():
-        return estimate_request(render(), tools) + num_predict <= num_ctx
+        return _estimate_request(render(), schemas) + num_predict <= num_ctx
     for group in groups:
         if fits():
             break

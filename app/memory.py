@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from heapq import nlargest
 from itertools import zip_longest
 from pathlib import Path
@@ -55,6 +56,12 @@ def _normalize(text: str) -> str:
 
 def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"\w+", _normalize(text), flags=re.UNICODE))
+
+
+# Use content as the key so updates and other processes cannot leave stale tokens.
+# Cache normal memory-sized records only, including stores shared across callers.
+_MEMORY_TOKEN_CACHE_SIZE = 4096
+_cached_memory_tokens = lru_cache(maxsize=_MEMORY_TOKEN_CACHE_SIZE)(_tokenize)
 
 
 def _distinctive_history(records, documents, frequency, older_per_owner, limit):
@@ -1623,21 +1630,34 @@ class MemoryStore:
             return MemorySearchResults((), selection_path='no_active_records')
 
         records = [_memory_row_to_dict(row) for row in rows]
-        documents = {record['id']: _tokenize(record['content']) for record in records}
+        documents = {}
+        for index, record in enumerate(records):
+            content = record['content']
+            # A larger scan must not evict every cached entry on each pass.
+            cacheable = index < _MEMORY_TOKEN_CACHE_SIZE and len(content) <= 500
+            tokenize = _cached_memory_tokens if cacheable else _tokenize
+            documents[record['id']] = tokenize(content)
         frequency = {}
         for document in documents.values():
             for token in document:
                 frequency[token] = frequency.get(token, 0) + 1
 
+        corpus_size = len(records) + 1
+        weights = {}
+
         def rank(text):
             tokens = _tokenize(text)
+            for token in tokens & frequency.keys():
+                if token in weights:
+                    continue
+                weights[token] = math.log(corpus_size / (frequency[token] + .5))
             normalized = _normalize(text)
             scores = []
             for record in records:
                 # Corpus frequency discounts shared conversational words without
                 # encoding semantic judgments as language-specific phrase lists.
                 overlap = tokens & documents[record['id']]
-                score = sum(math.log((len(records) + 1) / (frequency[token] + .5)) for token in overlap)
+                score = sum(weights[token] for token in overlap)
                 if normalized and normalized == record['normalized_content']:
                     score += 5
                 if score > 0:
@@ -1646,8 +1666,6 @@ class MemoryStore:
                     (pair[0], pair[1]['updated_at']), reverse=True)]
 
         current = rank(query)
-        contextual = rank(recent_dialogue) if recent_dialogue else []
-        fallback = list(current)
         originals = {record['id']: record for record in records}
 
         def reload_originals(memory_ids):
@@ -1661,8 +1679,10 @@ class MemoryStore:
             return result
 
         if selector is None:
-            return MemorySearchResults(reload_originals(record['id'] for record in fallback[:limit]),
+            return MemorySearchResults(reload_originals(record['id'] for record in current[:limit]),
                                        selection_path='lexical')
+
+        contextual = rank(recent_dialogue) if recent_dialogue else []
 
         # A bounded supplied-record selector supports paraphrases/translation.
         # It selects IDs, never writes generated facts into memory. Current-query
@@ -1696,7 +1716,7 @@ class MemoryStore:
                 raise ValueError('Unsupplied retrieval ID')
             return MemorySearchResults(reload_originals(selected), selection_path='semantic')
         except Exception:
-            return MemorySearchResults(reload_originals(record['id'] for record in fallback[:limit]),
+            return MemorySearchResults(reload_originals(record['id'] for record in current[:limit]),
                                        selection_path='lexical_fallback')
 
 

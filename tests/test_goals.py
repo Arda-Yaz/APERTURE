@@ -193,7 +193,10 @@ class GoalTests(unittest.TestCase):
             action = self.store.begin_action(goal_id, 'read_file', {'path':str(index)}, 'call')
             self.store.finish_action(action, 'ok', 'result', 'x' * 5000)
         self.store.checkpoint(goal_id, 'p' * 9000, 'n' * 9000)
-        summary = self.store.summary(goal_id)
+        with patch.object(self.store, 'actions', wraps=self.store.actions) as read:
+            summary = goals.goal_summary(goal_id)
+        read.assert_called_once_with(goal_id)
+        self.assertIn('Recorded tool attempts: 21', summary)
         self.assertIn(pending, summary)
         self.assertIn('n' * 600, summary)
         self.assertLess(len(summary), 6500)

@@ -162,25 +162,31 @@ class GoalStore:
             if cursor.rowcount != 1:
                 raise ValueError("No unresolved action with that identifier in this goal.")
 
-    def summary_actions(self, goal_id):
-        actions = self.actions(goal_id)
+    @staticmethod
+    def _summary_actions(actions):
         unresolved = [a for a in actions if a['tool_name'] in MUTATING_TOOLS
                       and a['status'] in {'pending', 'error'} and not a['resolution']]
         succeeded = [a for a in actions if a['tool_name'] in MUTATING_TOOLS
                      and (a['status'] == 'ok' or a['resolution'] == 'succeeded')]
         return list({a['id']: a for a in unresolved[:8] + succeeded[-8:] + actions[-8:]}.values())
 
-    def summary(self, goal_id, evidence_events=()):
+    def summary_actions(self, goal_id):
+        return self._summary_actions(self.actions(goal_id))
+
+    def summary(self, goal_id, evidence_events=(), *, action_snapshot=None):
         goal = self.get(goal_id)
         if not goal:
             return "No goal found."
         lines = [f"Goal {goal['id']} ({goal['status']}): {goal['objective'][:800]}",
                  f"Unverified model progress: {goal['progress'][:600]}",
                  f"Planned next action: {goal['next_action'][:600]}"]
-        actions = self.actions(goal_id)
-        lines.append(f"Recorded tool attempts: {len(actions)} (latest 8 plus up to 8 unresolved and 8 successful mutations; replay protection covers all).")
+        if action_snapshot is None:
+            actions = self.actions(goal_id)
+            action_snapshot = len(actions), self._summary_actions(actions)
+        count, selected_actions = action_snapshot
+        lines.append(f"Recorded tool attempts: {count} (latest 8 plus up to 8 unresolved and 8 successful mutations; replay protection covers all).")
         evidence = {event['id']: event for event in evidence_events}
-        for action in self.summary_actions(goal_id):
+        for action in selected_actions:
             call = evidence.get(action['call_event_id'], {})
             arguments = call.get('metadata', {}).get('arguments')
             detail = (_operation_detail(arguments)
@@ -206,12 +212,13 @@ def goal_summary(goal_id):
     """
     from experience import get_events_by_ids
     store = get_store()
-    event_ids = [action['call_event_id'] for action in store.summary_actions(goal_id)
-                 if action['call_event_id']]
-    actions = store.summary_actions(goal_id)
-    event_ids.extend(action['result_event_id'] for action in actions if action['result_event_id'])
+    all_actions = store.actions(goal_id)
+    actions = store._summary_actions(all_actions)
+    event_ids = [action[field] for action in actions for field in ('call_event_id', 'result_event_id')
+                 if action[field]]
     events = get_events_by_ids(event_ids) if event_ids else []
-    summary = store.summary(goal_id, evidence_events=events)
+    summary = store.summary(goal_id, evidence_events=events,
+                            action_snapshot=(len(all_actions), actions))
     from workspace import INSPECTION_TOOLS, TEXT_TOOLS, evidence_context
     by_id = {event['id']: event for event in events}
     evidence = []
