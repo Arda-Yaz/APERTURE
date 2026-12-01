@@ -22,7 +22,7 @@ from permissions import MODE
 from web_data import (
     REPORT_LIMIT, EvaluationSummary, Evaluations, Event, Goal, GoalAction,
     Memory, Page, Proposal, Session, Turn, WorkspaceData, goal_actions, goal_rows,
-    overview, page,
+    memory_page, overview, page, proposal_page,
 )
 
 
@@ -359,7 +359,7 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
     @application.get("/api/memories", response_model=Page[Memory])
     def memories(q: Search = "", category: Search = "", subject: Search = "", status: Search = "",
                  limit: Limit = 100, offset: Offset = 0):
-        return page(data().memory_rows(q.strip(), category, subject, status), limit, offset)
+        return memory_page(memory_db, q.strip(), category, subject, status, limit, offset)
 
     @application.get("/api/memories/{memory_id}", response_model=MemoryDetail)
     def memory(memory_id: Identifier):
@@ -372,7 +372,7 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
     @application.get("/api/proposals", response_model=Page[Proposal])
     def proposals(status: Literal["", "pending", "approved", "rejected"] = "",
                   limit: Limit = 100, offset: Offset = 0):
-        return page(data().proposal_rows(status), limit, offset)
+        return proposal_page(memory_db, status, limit, offset)
 
     @application.get("/api/proposals/{proposal_id}", response_model=ProposalDetail)
     def proposal(proposal_id: Identifier):

@@ -39,6 +39,21 @@ def _date(value) -> datetime | None:
     return result if result.tzinfo else result.replace(tzinfo=timezone.utc)
 
 
+def _memory_status(active, valid_from, valid_until, has_successor, now):
+    if active == 0:
+        if has_successor:
+            return "superseded"
+        return "expired" if valid_until else "forgotten"
+    if active != 1:
+        return "unknown"
+    start, end = _date(valid_from), _date(valid_until)
+    if start and now < start:
+        return "future"
+    if end and now >= end:
+        return "expired"
+    return "active"
+
+
 class ReadOnlyDatabase:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -265,18 +280,8 @@ class PanelData:
         record = self.memories.get(memory_id)
         if record is None:
             return "missing"
-        if record["active"] == 0:
-            if self.successors.get(memory_id):
-                return "superseded"
-            return "expired" if record["valid_until"] else "forgotten"
-        if record["active"] != 1:
-            return "unknown"
-        start, end = _date(record["valid_from"]), _date(record["valid_until"])
-        if start and self.now < start:
-            return "future"
-        if end and self.now >= end:
-            return "expired"
-        return "active"
+        return _memory_status(record["active"], record["valid_from"], record["valid_until"],
+                              bool(self.successors.get(memory_id)), self.now)
 
     def approval_events(self, memory_id):
         """Return recorded approval links, resolving only matching observed user commands."""

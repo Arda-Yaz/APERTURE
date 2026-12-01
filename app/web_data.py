@@ -1,6 +1,7 @@
 """Read models for the local web workspace."""
 
 from collections import Counter
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import math
@@ -11,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from memory_panel_data import (
-    EVENT_FIELDS, PanelData, ReadOnlyDatabase, _columns, _decode, _event, _ids, _projection,
+    EVENT_FIELDS, PanelData, ReadOnlyDatabase, _columns, _decode, _event, _ids, _memory_status, _projection,
     historical_search_matches,
 )
 
@@ -134,6 +135,83 @@ def page(items, limit, offset):
         "total": len(items) if items is not None else 0,
         "available": items is not None,
     }
+
+
+def memory_page(path, query, category, subject, status, limit, offset):
+    def read(db):
+        db.execute("BEGIN")
+        columns = _columns(db, "memories")
+        if not {"id", "content"} <= columns:
+            return page(None, limit, offset)
+
+        stored_fields = tuple(key for key in Memory.model_fields if key not in {"status", "event_ids"})
+        fields = _projection(columns, (*stored_fields, "evidence_event_ids_json"))
+        now = datetime.now(timezone.utc)
+        db.create_function("aperture_memory_status", 4,
+                           lambda active, start, end, successor: _memory_status(active, start, end, successor, now),
+                           deterministic=True)
+        db.create_function("casefold", 1, lambda value: str(value or "").casefold(), deterministic=True)
+        successor = (
+            """CASE WHEN record.active = 0 AND record.id != '' THEN EXISTS(
+                SELECT 1 FROM memories WHERE supersedes_memory_id = record.id
+            ) ELSE 0 END"""
+            if {"active", "supersedes_memory_id"} <= columns else "0"
+        )
+        base = f"WITH records AS (SELECT {fields} FROM memories)"
+        status_sql = f"aperture_memory_status(record.active, record.valid_from, record.valid_until, {successor})"
+        conditions = []
+        parameters = []
+        if query:
+            conditions.append("(INSTR(casefold(record.id), ?) > 0 OR INSTR(casefold(record.content), ?) > 0)")
+            parameters.extend((query.casefold(), query.casefold()))
+        if category:
+            conditions.append("record.category = ?")
+            parameters.append(category)
+        if subject:
+            conditions.append("record.subject = ?")
+            parameters.append(subject)
+        if status == "inactive":
+            conditions.append(f"{status_sql} NOT IN ('active', 'unknown')")
+        elif status:
+            conditions.append(f"{status_sql} = ?")
+            parameters.append(status)
+        matches = "FROM records AS record"
+        if conditions:
+            matches += " WHERE " + " AND ".join(conditions)
+        total = db.execute(f"{base} SELECT COUNT(*) {matches}", parameters).fetchone()[0]
+        items = []
+        for row in db.execute(f"{base} SELECT record.*, {status_sql} AS status {matches} "
+                              "ORDER BY record.updated_at DESC, record.id LIMIT ? OFFSET ?",
+                              (*parameters, limit, offset)):
+            item = dict(row)
+            item["event_ids"] = _ids(_decode(item.pop("evidence_event_ids_json")))
+            items.append(item)
+        return {"items": items, "total": total, "available": True}
+
+    return ReadOnlyDatabase(path).read(read, page(None, limit, offset))
+
+
+def proposal_page(path, status, limit, offset):
+    def read(db):
+        db.execute("BEGIN")
+        columns = _columns(db, "pending_user_memories")
+        if not {"id", "status"} <= columns or not {"id", "content"} <= _columns(db, "memories"):
+            return page(None, limit, offset)
+        stored_fields = tuple(key for key in Proposal.model_fields if key not in {"subject", "event_ids"})
+        fields = _projection(columns, (*stored_fields, "evidence_event_ids_json"))
+        filtered = "FROM pending_user_memories WHERE status = ?" if status else "FROM pending_user_memories"
+        parameters = (status,) if status else ()
+        total = db.execute(f"SELECT COUNT(*) {filtered}", parameters).fetchone()[0]
+        items = []
+        for row in db.execute(f"SELECT {fields} {filtered} "
+                              "ORDER BY (status = 'pending') DESC, created_at DESC, id LIMIT ? OFFSET ?",
+                              (*parameters, limit, offset)):
+            item = dict(row)
+            item["event_ids"] = _ids(_decode(item.pop("evidence_event_ids_json")))
+            items.append(item)
+        return {"items": items, "total": total, "available": True}
+
+    return ReadOnlyDatabase(path).read(read, page(None, limit, offset))
 
 
 def _display(value):

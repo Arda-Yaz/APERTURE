@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -95,6 +96,31 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(health["owners"], {"Unknown": 1})
         self.assertIsNone(health["provenance"])
         self.assertEqual(client.get("/api/memories/legacy-1").json()["memory"]["status"], "unknown")
+        self.assertEqual(client.get("/api/memories").json()["items"][0]["status"], "unknown")
+
+    def test_memory_and_proposal_lists_page_results_without_loading_the_workspace_snapshot(self):
+        client = self.client()
+        with patch("web_api.WorkspaceData", side_effect=AssertionError("list endpoints must page in SQLite")):
+            memory = client.get("/api/memories", params={
+                "q": "ÖĞLEDEN", "category": "preference", "subject": "user", "status": "active",
+                "limit": 1,
+            }).json()
+            self.assertEqual(memory["total"], 1)
+            self.assertEqual(memory["items"][0]["id"], "memory-new")
+            self.assertEqual(memory["items"][0]["event_ids"], ["source-new"])
+
+            memory = client.get("/api/memories", params={"status": "inactive", "limit": 1, "offset": 1}).json()
+            self.assertEqual(memory["total"], 2)
+            self.assertEqual(memory["items"][0]["status"], "superseded")
+            self.assertEqual(client.get("/api/memories", params={"offset": 5}).json(),
+                             {"available": True, "total": 3, "items": []})
+
+            proposals = client.get("/api/proposals", params={"limit": 1}).json()
+            self.assertEqual(proposals["total"], 3)
+            self.assertEqual(proposals["items"][0]["id"], "proposal-waiting")
+            self.assertEqual(proposals["items"][0]["event_ids"], ["source-pending"])
+            self.assertEqual(client.get("/api/proposals", params={"status": "approved", "offset": 1}).json(),
+                             {"available": True, "total": 1, "items": []})
 
     def test_current_records_and_historical_traces_resolve_original_sources(self):
         client = self.client()
