@@ -4,6 +4,7 @@ import json
 
 from copy import deepcopy
 
+from cognitive_state import parse_model_json as _parse_json, sanitize_state
 from config import resolve_inference_settings
 from inference import role_chat
 
@@ -22,14 +23,6 @@ RELATIONSHIP_OPTIONS = {
 }
 
 
-STATE_KEYS = (
-    "interaction_preferences",
-    "established_patterns",
-    "relationship_interpretations",
-    "open_questions",
-)
-
-
 MAX_ITEMS_PER_FIELD = {
     "interaction_preferences": 4,
     "established_patterns": 3,
@@ -37,7 +30,7 @@ MAX_ITEMS_PER_FIELD = {
     "open_questions": 2,
 }
 
-
+STATE_KEYS = tuple(MAX_ITEMS_PER_FIELD)
 MAX_ITEM_LENGTH = 800
 
 
@@ -681,132 +674,12 @@ def _recent_dialogue(
 # JSON / SANITIZATION
 # ============================================================
 
-def _parse_json(
-    text: str,
-) -> dict | None:
-
-    if not text:
-        return None
-
-    try:
-
-        start = (
-            text.index("{")
-        )
-
-        end = (
-            text.rindex("}")
-            + 1
-        )
-
-        return json.loads(
-            text[start:end]
-        )
-
-    except Exception:
-        return None
-
-
-def _sanitize_text_list(
-    value,
-    *,
-    max_items: int,
-) -> list[str] | None:
-
-    if not isinstance(
-        value,
-        list,
-    ):
-        return None
-
-    cleaned = []
-    seen = set()
-
-    for item in value:
-
-        if not isinstance(
-            item,
-            str,
-        ):
-            continue
-
-        text = " ".join(
-            item.strip().split()
-        )
-
-        if not text:
-            continue
-
-        if (
-            len(text)
-            > MAX_ITEM_LENGTH
-        ):
-            continue
-
-        normalized = (
-            text.casefold()
-        )
-
-        if normalized in seen:
-            continue
-
-        seen.add(
-            normalized
-        )
-
-        cleaned.append(
-            text
-        )
-
-        if (
-            len(cleaned)
-            >= max_items
-        ):
-            break
-
-    return cleaned
-
-
-def _sanitize_state(
-    state,
-) -> dict | None:
-
-    if not isinstance(
+def _sanitize_state(state) -> dict | None:
+    return sanitize_state(
         state,
-        dict,
-    ):
-        return None
-
-    # No hidden scalar fields such as trust/closeness.
-    if (
-        set(state.keys())
-        != set(STATE_KEYS)
-    ):
-        return None
-
-    cleaned = {}
-
-    for key in STATE_KEYS:
-
-        cleaned_list = (
-            _sanitize_text_list(
-                state.get(key),
-                max_items=(
-                    MAX_ITEMS_PER_FIELD[
-                        key
-                    ]
-                ),
-            )
-        )
-
-        if cleaned_list is None:
-            return None
-
-        cleaned[key] = (
-            cleaned_list
-        )
-
-    return cleaned
+        item_limits=MAX_ITEMS_PER_FIELD,
+        max_item_length=MAX_ITEM_LENGTH,
+    )
 
 
 # ============================================================

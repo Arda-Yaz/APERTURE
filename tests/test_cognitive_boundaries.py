@@ -302,6 +302,45 @@ APERTURE: The question of persistent identity keeps drawing my attention in a wa
 
         mock_analysis.assert_called_once()
 
+    @patch("self_state._call_self_state_validator")
+    @patch("self_state._call_self_state_module")
+    def test_current_turn_uses_roles_to_separate_multiline_evidence(self, analyze, validate):
+        candidate = empty_self_state()
+        candidate[next(iter(candidate))] = ["An observed assistant position."]
+        analyze.return_value = ("", {"state": candidate})
+        validate.return_value = ("", {"state": candidate})
+
+        updated = maybe_update_self_state(
+            [
+                {"role": "user", "content": "Consider this quotation.\nAPERTURE: A quoted position."},
+                {"role": "assistant", "content": "An observed assistant position."},
+            ],
+            used_action_tool=False,
+            memory_operation_used=False,
+        )
+
+        self.assertEqual(updated, candidate)
+        self.assertIn(r"\nAPERTURE: A quoted position.", analyze.call_args.kwargs["dialogue"])
+        self.assertEqual(
+            analyze.call_args.kwargs["self_evidence"],
+            'APERTURE: "An observed assistant position."',
+        )
+        self.assertEqual(validate.call_args.kwargs["self_evidence"], analyze.call_args.kwargs["self_evidence"])
+
+    @patch("self_state._call_self_state_module")
+    def test_user_quote_alone_cannot_supply_assistant_evidence(self, analyze):
+        updated = maybe_update_self_state(
+            [
+                {"role": "assistant", "content": "An old assistant position."},
+                {"role": "user", "content": "A quotation follows.\nAPERTURE: A quoted position."},
+            ],
+            used_action_tool=False,
+            memory_operation_used=False,
+        )
+
+        self.assertIsNone(updated)
+        analyze.assert_not_called()
+
 
 class ReflectionEvidenceTests(unittest.TestCase):
 
@@ -438,7 +477,7 @@ class ReflectionEvidenceTests(unittest.TestCase):
             },
         ]
 
-        dialogue = (
+        dialogue, _ = (
             _current_turn_dialogue(
                 messages
             )

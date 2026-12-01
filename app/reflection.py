@@ -1371,12 +1371,11 @@ def maybe_reflect(
     Occasionally review recent casual conversation.
 
     Reflection:
-    - forms durable user and APERTURE self-memory
+    - proposes durable user memories or saves them when approval is unnecessary
     - skips action-heavy turns
-    - uses separate USER and SELF extraction channels
     - validates candidates against the full conversation
     - stores provenance pointing back to observed experience
-    - stores at most one memory per subject per reflection
+    - stores at most one user memory per reflection
     """
 
     global _casual_turns_since_reflection
@@ -1576,105 +1575,6 @@ def maybe_reflect(
                     f"status={memory_record['status']} "
                     f"| {content}"
                 )
-
-    # ========================================================
-    # SELF MEMORY
-    # ========================================================
-
-    self_memory = (
-        data.get(
-            "self_memory"
-        )
-    )
-
-    if isinstance(
-        self_memory,
-        dict,
-    ):
-
-        content = str(
-            self_memory.get(
-                "content",
-                "",
-            )
-        ).strip()
-
-        category = str(
-            self_memory.get(
-                "category",
-                "fact",
-            )
-        ).strip().lower()
-
-        importance = (
-            _normalize_importance(
-                self_memory.get(
-                    "importance",
-                    3,
-                )
-            )
-        )
-
-        if (
-            content
-            and len(content)
-            <= 500
-            and category
-            in SELF_MEMORY_CATEGORIES
-        ):
-
-            memory_record = (
-                save_reflection_memory(
-                    subject="aperture",
-                    content=content,
-                    category=category,
-                    importance=importance,
-                    evidence_event_ids=(
-                        evidence_event_ids
-                    ),
-                    supersedes_memory_id=(
-                        self_memory.get(
-                            "supersedes_memory_id"
-                        )
-                    ),
-                )
-            )
-
-            if (
-                turn_id is not None
-                and memory_record.get(
-                    "status"
-                )
-                == "superseded"
-            ):
-
-                record_memory_supersession(
-                    turn_id,
-                    old_memory_id=(
-                        memory_record[
-                            "superseded_memory_id"
-                        ]
-                    ),
-                    new_memory_id=(
-                        memory_record[
-                            "id"
-                        ]
-                    ),
-                    subject="aperture",
-                    evidence_event_ids=(
-                        evidence_event_ids
-                    ),
-                )
-
-            results.append(
-                "SELF_MEMORY_SAVED: "
-                f"id={memory_record['id']} "
-                f"category="
-                f"{memory_record['category']} "
-                f"status="
-                f"{memory_record['status']} "
-                f"| {content}"
-            )
 
     if not results:
         return "NO_MEMORY"

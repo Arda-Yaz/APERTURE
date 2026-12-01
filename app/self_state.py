@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 
+from cognitive_state import parse_model_json as _parse_json, sanitize_state
 from config import resolve_inference_settings
 from inference import role_chat
 
@@ -16,18 +17,13 @@ SELF_STATE_OPTIONS = {
     "seed": 42,
 }
 
-STATE_KEYS = (
-    "current_orientation",
-    "active_interests",
-    "unresolved_positions",
-)
-
 MAX_ITEMS_PER_FIELD = {
     "current_orientation": 3,
     "active_interests": 4,
     "unresolved_positions": 3,
 }
 
+STATE_KEYS = tuple(MAX_ITEMS_PER_FIELD)
 MAX_ITEM_LENGTH = 1000
 
 
@@ -454,89 +450,28 @@ _CURRENT_STATE = empty_self_state()
 # DIALOGUE
 # ============================================================
 
-def _current_turn_dialogue(
-    messages,
-) -> str:
-    """
-    Return only the most recent user-assistant interaction.
-
-    Previous Dynamic Self provides continuity separately.
-    Older assistant responses must not become fresh evidence
-    merely because they remain in conversation history.
-    """
-
-    relevant = []
-
-    for message in reversed(
-        messages
-    ):
-
-        if not isinstance(
-            message,
-            dict,
-        ):
+def _current_turn_dialogue(messages) -> tuple[str, str]:
+    """Render the latest interaction and its assistant evidence by message role."""
+    recent = []
+    for message in reversed(messages):
+        if not isinstance(message, dict):
             continue
-
-        role = (
-            message.get(
-                "role"
-            )
-        )
-
-        if role not in {
-            "user",
-            "assistant",
-        }:
+        role = message.get("role")
+        if role not in {"user", "assistant"}:
             continue
-
-        content = str(
-            message.get(
-                "content",
-                "",
-            )
-        ).strip()
-
+        content = str(message.get("content", "")).strip()
         if not content:
             continue
-
-        relevant.append(
-            (
-                role,
-                content,
-            )
-        )
-
-        roles = {
-            item[0]
-            for item
-            in relevant
-        }
-
-        if (
-            "user" in roles
-            and "assistant" in roles
-        ):
+        label = "ARDA" if role == "user" else "APERTURE"
+        # Quote each message so an embedded label remains part of its content.
+        recent.append((role, f"{label}: {json.dumps(content, ensure_ascii=False)}"))
+        if role == "user":
             break
 
-    relevant.reverse()
-
-    lines = []
-
-    for role, content in relevant:
-
-        label = (
-            "ARDA"
-            if role == "user"
-            else "APERTURE"
-        )
-
-        lines.append(
-            f"{label}: {content}"
-        )
-
-    return "\n\n".join(
-        lines
-    )
+    recent.reverse()
+    dialogue = "\n\n".join(entry for _, entry in recent)
+    self_evidence = "\n\n".join(entry for role, entry in recent if role == "assistant")
+    return dialogue, self_evidence
 
 
 def _aperture_only_evidence(
@@ -619,128 +554,12 @@ def _aperture_only_evidence(
 # JSON / SANITIZATION
 # ============================================================
 
-def _parse_json(
-    text: str,
-) -> dict | None:
-    if not text:
-        return None
-
-    try:
-        start = text.index("{")
-
-        end = (
-            text.rindex("}")
-            + 1
-        )
-
-        return json.loads(
-            text[start:end]
-        )
-
-    except Exception:
-        return None
-
-
-def _sanitize_text_list(
-    value,
-    *,
-    max_items: int,
-) -> list[str] | None:
-    if not isinstance(
-        value,
-        list,
-    ):
-        return None
-
-    cleaned = []
-    seen = set()
-
-    for item in value:
-
-        if not isinstance(
-            item,
-            str,
-        ):
-            continue
-
-        text = " ".join(
-            item.strip().split()
-        )
-
-        if not text:
-            continue
-
-        if (
-            len(text)
-            > MAX_ITEM_LENGTH
-        ):
-            continue
-
-        normalized = (
-            text.casefold()
-        )
-
-        if normalized in seen:
-            continue
-
-        seen.add(
-            normalized
-        )
-
-        cleaned.append(
-            text
-        )
-
-        if (
-            len(cleaned)
-            >= max_items
-        ):
-            break
-
-    return cleaned
-
-
-def _sanitize_state(
-    state,
-) -> dict | None:
-
-    if not isinstance(
+def _sanitize_state(state) -> dict | None:
+    return sanitize_state(
         state,
-        dict,
-    ):
-        return None
-
-    # Dynamic Self has an exact schema.
-    # Hidden or invented fields are not allowed.
-    if (
-        set(state.keys())
-        != set(STATE_KEYS)
-    ):
-        return None
-
-    cleaned = {}
-
-    for key in STATE_KEYS:
-
-        cleaned_list = (
-            _sanitize_text_list(
-                state.get(key),
-                max_items=(
-                    MAX_ITEMS_PER_FIELD[
-                        key
-                    ]
-                ),
-            )
-        )
-
-        if cleaned_list is None:
-            return None
-
-        cleaned[key] = (
-            cleaned_list
-        )
-
-    return cleaned
+        item_limits=MAX_ITEMS_PER_FIELD,
+        max_item_length=MAX_ITEM_LENGTH,
+    )
 
 
 # ============================================================
@@ -827,6 +646,7 @@ def analyze_self_state_debug(
     self_memory_context: (
         str | None
     ) = None,
+    self_evidence: str | None = None,
 ) -> dict:
     """
     Run semantic Dynamic Self analysis.
@@ -853,11 +673,9 @@ def analyze_self_state_debug(
             or empty_self_state()
         )
 
-    self_evidence = (
-        _aperture_only_evidence(
-            dialogue
-        )
-    )
+    # Label parsing is retained for manually supplied debug transcripts.
+    if self_evidence is None:
+        self_evidence = _aperture_only_evidence(dialogue)
 
     if not self_evidence.strip():
 
@@ -1033,6 +851,7 @@ def analyze_self_state(
     self_memory_context: (
         str | None
     ) = None,
+    self_evidence: str | None = None,
 ) -> dict | None:
 
     debug = (
@@ -1044,6 +863,7 @@ def analyze_self_state(
             self_memory_context=(
                 self_memory_context
             ),
+            self_evidence=self_evidence,
         )
     )
 
@@ -1198,26 +1018,14 @@ def maybe_update_self_state(
     _ = used_action_tool
     _ = memory_operation_used
 
-    dialogue = (
-        _current_turn_dialogue(
-            messages
-        )
-    )
-
-    if not dialogue.strip():
+    dialogue, self_evidence = _current_turn_dialogue(messages)
+    if not self_evidence:
         return None
 
-    previous_state = (
-        get_self_state()
-    )
-
-    updated_state = (
-        analyze_self_state(
-            dialogue=dialogue,
-            previous_state=(
-                previous_state
-            ),
-        )
+    updated_state = analyze_self_state(
+        dialogue=dialogue,
+        previous_state=get_self_state(),
+        self_evidence=self_evidence,
     )
 
     if updated_state is None:

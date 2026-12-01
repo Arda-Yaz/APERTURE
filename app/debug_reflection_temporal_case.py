@@ -1,38 +1,31 @@
+"""Run the opt-in temporal self-memory analysis with a synthetic prior record."""
+
 from pprint import pprint
 
-from reflection import (
-    analyze_reflection_debug,
-)
+from memory import MemoryValidationContext
+from reflection import analyze_reflection_debug
 
 
-existing_memory = """
-<CURRENT_MEMORY_INDEX>
-These are CURRENT durable memories.
-
-- id=mem_python_001 subject=aperture category=preference | I currently prefer Python for its clarity and simplicity.
-</CURRENT_MEMORY_INDEX>
-""".strip()
-
-
-dialogue = """
-ARDA: After reconsidering it, do you still prefer Python over Java?
-
-APERTURE: No. I no longer currently prefer Python over Java. After reconsidering the tradeoffs, I now lean toward Java because its stronger structure fits the way I want to approach larger software systems.
-""".strip()
-
-
-result = (
-    analyze_reflection_debug(
-        dialogue=dialogue,
-        existing_memory=(
-            existing_memory
-        ),
+if __name__ == "__main__":
+    prior_id = "maudit000001"
+    prior = MemoryValidationContext(
+        "<CURRENT_MEMORY_INDEX>\n"
+        f"- id={prior_id} subject=aperture category=preference | "
+        "I currently prefer Python for its clarity and simplicity.\n"
+        "</CURRENT_MEMORY_INDEX>",
+        [{"id": prior_id, "subject": "aperture"}],
     )
-)
-
-
-pprint(
-    result,
-    sort_dicts=False,
-    width=120,
-)
+    dialogue = (
+        "ARDA: After reconsidering it, do you still prefer Python over Java?\n\n"
+        "APERTURE: I now lean toward Java because its stronger structure "
+        "fits the way I want to approach larger software systems."
+    )
+    pprint(
+        analyze_reflection_debug(
+            dialogue=dialogue,
+            existing_memory=prior,
+            allow_raw_self_candidate=True,
+        ),
+        sort_dicts=False,
+        width=120,
+    )
