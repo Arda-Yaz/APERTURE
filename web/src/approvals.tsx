@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, CircleCheck, GitCompareArrows, Inbox, ShieldCheck, X } from 'lucide-react'
 import { endpoint, key, post, useApi, type EventRecord, type Memory, type Proposal, type Rows } from './api'
 import { Badge, badgeTone, Button, date, Definition, Dialog, Facts, Feedback, Id, label, LinkLine, Links, PageHeading, Pagination, Panel, Select, SourceEvent, State } from './components'
@@ -13,19 +13,23 @@ export function Approvals({ route, revision, refresh }: { route: Route; revision
   const selected = route.query.get('id') ?? list.data?.items[0]?.id
   const detail = useApi<ProposalDetail>(selected ? '/proposals/' + key(selected) : null, revision)
   const proposal = detail.data?.proposal
-  const [decision, setDecision] = useState<'approve' | 'reject'>()
+  const [decision, setDecision] = useState<{ proposalId: string; content: string | null; action: 'approve' | 'reject' }>()
   const [working, setWorking] = useState(false)
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>()
   const decisionActive = useRef(false)
+  useEffect(() => {
+    setDecision(current => current?.proposalId === selected ? current : undefined)
+  }, [selected])
   async function decide() {
-    if (!selected || !decision || decisionActive.current) return
+    if (!decision || decision.proposalId !== selected || decisionActive.current) return
+    const currentHash = window.location.hash
     decisionActive.current = true
     setWorking(true)
     setFeedback(undefined)
     try {
-      await post('/proposals/' + key(selected) + '/decision', { action: decision })
-      setFeedback({ message: decision === 'approve' ? 'Memory proposal approved.' : 'Memory proposal rejected.' })
-      navigate('approvals', { id: selected, status })
+      await post('/proposals/' + key(decision.proposalId) + '/decision', { action: decision.action })
+      setFeedback({ message: decision.action === 'approve' ? 'Memory proposal approved.' : 'Memory proposal rejected.' })
+      if (window.location.hash === currentHash) navigate('approvals', { id: decision.proposalId, status })
     } catch (error) {
       setFeedback({ message: error instanceof Error ? error.message : 'The decision could not be saved.', error: true })
     } finally {
@@ -60,10 +64,23 @@ export function Approvals({ route, revision, refresh }: { route: Route; revision
           </Definition>
           {detail.data.decision && <Definition title="Recorded decision"><SourceEvent event={detail.data.decision} /></Definition>}
           {detail.data.result && <Definition title="Resulting record"><LinkLine to={href('memories', { id: detail.data.result.id })} title={detail.data.result.content} /></Definition>}
-          {proposal.status === 'pending' && <div className="review-actions"><Button variant="danger" onClick={() => setDecision('reject')}><X size={16}/> Reject</Button><Button variant="primary" onClick={() => setDecision('approve')}><ShieldCheck size={16}/> Approve</Button></div>}
+          {proposal.status === 'pending' && <div className="review-actions">
+            <Button variant="danger" disabled={working} onClick={() => setDecision({ proposalId: proposal.id, content: proposal.content ?? null, action: 'reject' })}><X size={16}/> Reject</Button>
+            <Button variant="primary" disabled={working} onClick={() => setDecision({ proposalId: proposal.id, content: proposal.content ?? null, action: 'approve' })}><ShieldCheck size={16}/> Approve</Button>
+          </div>}
         </div>}
       </Panel>
     </div>
-    {decision && <Dialog title={decision === 'approve' ? 'Approve this proposal?' : 'Reject this proposal?'} description={decision === 'approve' ? 'The backend will validate the recorded evidence and apply the approved memory change.' : 'The proposal will be marked rejected and the decision will be recorded.'} onClose={() => { if (!working) setDecision(undefined) }}><div className="dialog-actions"><Button onClick={() => setDecision(undefined)} disabled={working}>Cancel</Button><Button variant={decision === 'approve' ? 'primary' : 'danger'} onClick={() => void decide()} disabled={working}>{working ? 'Saving…' : decision === 'approve' ? 'Approve proposal' : 'Reject proposal'}</Button></div></Dialog>}
+    {decision && decision.proposalId === selected && <Dialog
+      title={decision.action === 'approve' ? 'Approve this proposal?' : 'Reject this proposal?'}
+      description={decision.action === 'approve' ? 'The backend will validate the recorded evidence and apply the approved memory change.' : 'The proposal will be marked rejected and the decision will be recorded.'}
+      onClose={() => { if (!working) setDecision(undefined) }}
+    >
+      <p>{decision.content || <Id value={decision.proposalId} />}</p>
+      <div className="dialog-actions">
+        <Button onClick={() => setDecision(undefined)} disabled={working}>Cancel</Button>
+        <Button variant={decision.action === 'approve' ? 'primary' : 'danger'} onClick={() => void decide()} disabled={working}>{working ? 'Saving…' : decision.action === 'approve' ? 'Approve proposal' : 'Reject proposal'}</Button>
+      </div>
+    </Dialog>}
   </>
 }
