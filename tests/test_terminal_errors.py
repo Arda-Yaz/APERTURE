@@ -18,11 +18,8 @@ class TerminalErrorTests(unittest.TestCase):
     def setUp(self):
         directory = TestTemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.home = Path(directory.name)
-        (self.home / 'Documents' / 'Aperture').mkdir(parents=True)
-        home = patch.object(tools.Path, 'home', return_value=self.home)
-        home.start()
-        self.addCleanup(home.stop)
+        self.workspace = Path(directory.name)
+        self.enterContext(patch.object(tools, 'WORKSPACE_ROOT', self.workspace))
 
     def test_missing_file_stops_before_following_command(self):
         result = tools.run_terminal(
@@ -40,6 +37,11 @@ class TerminalErrorTests(unittest.TestCase):
     def test_successful_sequence_keeps_its_output(self):
         result = tools.run_terminal("Write-Output 'first'; Write-Output 'second'")
         self.assertEqual(result, 'Exit code: 0\nSTDOUT:\nfirst\nsecond')
+
+    def test_relative_paths_use_the_aperture_root(self):
+        (self.workspace / 'sample.txt').write_text('workspace sample', encoding='utf-8')
+        result = tools.run_terminal("Get-Content -LiteralPath './sample.txt'")
+        self.assertEqual(result, 'Exit code: 0\nSTDOUT:\nworkspace sample')
 
 
 if __name__ == '__main__':

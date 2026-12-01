@@ -1100,7 +1100,7 @@ def chat(
                 target = ((str(arguments.get('root', '')) + ' :: ' + str(arguments.get('path', '.')))
                           if tool_name in {'discover_workspace', 'read_source', 'search_workspace', 'snapshot_text', 'create_text', 'update_text'} else
                           (arguments.get("path") or arguments.get("app_name")
-                          or arguments.get("cwd") or arguments.get("command")
+                          or arguments.get("command")
                           or arguments.get("memory_id") or ""))
                 # Checkpoint only updates bound operational state; external tools
                 # retain the existing permission policy on every new dispatch.

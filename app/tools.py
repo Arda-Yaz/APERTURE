@@ -6,6 +6,9 @@ import shutil
 from workspace import discover_workspace, read_source, search_workspace, snapshot_text, create_text, update_text
 
 
+WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
+
+
 def search_experience(query: str, speaker: str = "any", date_from: str = "",
                       date_to: str = "", episode_id: str = "") -> str:
     """Find up to five observed events from prior sessions using a short literal phrase.
@@ -170,18 +173,12 @@ def open_app(app_name: str) -> str:
 
 def run_terminal(
     command: str,
-    cwd: str = "Documents/Aperture",
     timeout: int = 30
 ) -> str:
     """
     Run a PowerShell command inside the APERTURE workspace.
     Use this for coding, git, Python, file inspection and development tasks.
     """
-
-    workspace = Path.home() / "Documents" / "Aperture"
-
-    # V0.1: terminali APERTURE workspace'e sabitliyoruz
-    working_directory = workspace.resolve()
 
     blocked_commands = [
         "remove-item",
@@ -210,7 +207,7 @@ def run_terminal(
                 # with exit code 0, which the actor records as success.
                 "$ErrorActionPreference = 'Stop';\n" + command,
             ],
-            cwd=str(working_directory),
+            cwd=WORKSPACE_ROOT,
             capture_output=True,
             text=True,
             timeout=min(timeout, 60),
