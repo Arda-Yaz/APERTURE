@@ -27,3 +27,20 @@ jobs:
           name: isolated-test-report
           path: .reliability-tmp/ci-tests.json
           if-no-files-found: ignore
+
+  web-build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
