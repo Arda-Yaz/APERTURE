@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from functools import lru_cache
 from heapq import nlargest
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -92,6 +92,35 @@ def _retrieval_history(*subjects, documents, frequency,
             yield from (record for record in group if record is not None)
     for group in zip_longest(*subjects):
         yield from (record for record in group if record is not None)
+
+
+def _near_duplicate(words, other):
+    # Jaccard similarity >= 0.8. Check set sizes before taking an intersection.
+    if 5 * min(len(words), len(other)) < 4 * max(len(words), len(other)):
+        return False
+    shared = len(words & other)
+    return bool(shared) and 9 * shared >= 4 * (len(words) + len(other))
+
+
+def _retrieval_candidate_order(current, contextual, history, documents):
+    """Defer similar lexical rows within each owner, then backfill after history."""
+    representatives = {}
+    seen, deferred = set(), {}
+    for record in chain(current, contextual):
+        key = record['id']
+        if key in seen:
+            continue
+        seen.add(key)
+        words = documents[key]
+        owner_representatives = representatives.setdefault(record['subject'], [])
+        if any(_near_duplicate(words, other) for other in owner_representatives):
+            deferred[key] = record
+            continue
+        if len(owner_representatives) < _RETRIEVAL_CANDIDATE_LIMIT:
+            owner_representatives.append(words)
+        yield record
+    yield from (record for record in history if record['id'] not in deferred)
+    yield from deferred.values()
 
 
 def _normalize_evidence_event_ids(
@@ -1694,7 +1723,9 @@ class MemoryStore:
             history_by_subject.setdefault(record['subject'], []).append(record)
         history = list(_retrieval_history(*history_by_subject.values(), documents=documents, frequency=frequency))
         pool, seen, size = [], set(), 0
-        for record in current + contextual + history:
+        for record in _retrieval_candidate_order(current, contextual, history, documents):
+            if len(pool) >= _RETRIEVAL_CANDIDATE_LIMIT:
+                break
             if record['id'] in seen:
                 continue
             seen.add(record['id'])
@@ -1702,7 +1733,7 @@ class MemoryStore:
             excerpt['content'] = record['content'][:500]
             excerpt['content_truncated'] = len(record['content']) > 500
             amount = len(json.dumps(excerpt, ensure_ascii=False).encode('utf-8'))
-            if len(pool) >= _RETRIEVAL_CANDIDATE_LIMIT or size + amount > _RETRIEVAL_CANDIDATE_BYTES:
+            if size + amount > _RETRIEVAL_CANDIDATE_BYTES:
                 continue
             size += amount
             pool.append(excerpt)

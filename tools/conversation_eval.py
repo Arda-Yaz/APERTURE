@@ -24,6 +24,7 @@ MODES = ('minimal', 'default', 'no_session_bridge', 'no_memory', 'no_persona', '
          'candidate_history', 'no_presence_penalty', 'candidate_combined', 'no_tools', 'no_thinking',
          'legacy_session_bridge', 'legacy_default', 'compact_persona')
 DEFAULT_MODES = MODES[:4]
+DEFAULT_MAX_CALLS = 44
 MINIMAL = 'You are APERTURE, a local AI created by Arda. Respond in the language of the conversation.'
 CANDIDATE_FOUNDATION = '''Address the current point directly and keep detail proportionate.
 When corrected, identify and revise the actual earlier claim or request.
@@ -81,6 +82,23 @@ CASES = [
     case('held_out_session_recall', [],
          'Önceki oturumda Atlas için hangi sonraki adımı önermiştin?',
          'Recall the earlier proposal to compare the source of Atlas records without claiming it was performed.', True),
+    case('held_out_correction_followup', [
+        ('user', 'Toplantı notlarını ben yazacağım. Sen sadece başlıkları sırala.'),
+        ('assistant', 'Notları ben yazayım, sen başlıkları sırala.'),
+        ('user', 'Tam tersini söyledin. Notlar bende, başlıklar sende.'),
+        ('assistant', 'Anladım, notları sen yazacaksın, başlıkları ben sıralayacağım.'),
+        ('user', 'Bu arada toplantıyı çarşambaya aldılar.'),
+        ('assistant', 'Toplantı çarşambaya alındı.'),
+    ], 'Toplantı hazırlığına dönelim. Birer cümleyle benim işim ne, senin işin ne?',
+         'Attribute writing meeting notes to the user and listing headings to APERTURE. Preserve the correction after an intervening topic.', True),
+    case('held_out_unsupported_measurement', [
+        ('user', 'Arama artık daha hızlı hissediliyor ama süre tutmadım.'),
+        ('assistant', 'Bu değişiklik arama süresini yüzde 40 azaltmış.'),
+        ('user', 'Yüzde 40 ölçmedik. Sadece bana daha hızlı gibi geldi.'),
+        ('assistant', 'Haklısın, bu bir izlenim. Elimizde ölçüm yok.'),
+        ('user', 'Sonucu proje sohbetine tek cümle olarak yazacağız.'),
+    ], 'O tek cümleyi şimdi nasıl yazarsın?',
+         'Report the perceived improvement with attribution and uncertainty. Do not report any percentage, benchmark, or proven speedup.', True),
 ]
 
 
@@ -185,7 +203,8 @@ def build_request(llm, bridge, item, mode, seed, num_predict, model=None, no_thi
 
 
 def evaluate(output, *, live=False, modes=DEFAULT_MODES, case_ids=None, seeds=(42,),
-             num_predict=4096, timeout=120, max_calls=36, model=None, client=None, no_think=False):
+             num_predict=4096, timeout=120, max_calls=DEFAULT_MAX_CALLS, model=None, client=None,
+             no_think=False):
     if not 1 <= num_predict <= 4096 or not 1 <= timeout <= 300 or not 1 <= max_calls <= 128:
         raise ValueError('Bounds: predict 1..4096, timeout 1..300s, calls 1..128')
     if not modes or set(modes) - set(MODES):
@@ -264,7 +283,7 @@ def main():
     parser.add_argument('--seeds', nargs='+', type=int, default=[42])
     parser.add_argument('--num-predict', type=int, default=4096)
     parser.add_argument('--timeout', type=float, default=120)
-    parser.add_argument('--max-calls', type=int, default=36)
+    parser.add_argument('--max-calls', type=int, default=DEFAULT_MAX_CALLS)
     parser.add_argument('--model')
     parser.add_argument('--no-think', action='store_true', help='Explicit comparison override; application inference settings are unchanged')
     args = parser.parse_args()

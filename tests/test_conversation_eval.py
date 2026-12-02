@@ -134,6 +134,19 @@ class ConversationEvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'outside temporary'):
                 sqlite3.connect('file:memory?mode=memory', uri=True)
 
+    def test_followups_preserve_speaker_order_and_decision_criteria(self):
+        ids = ('held_out_correction_followup', 'held_out_unsupported_measurement')
+        with TestTemporaryDirectory() as directory:
+            report = evaluation.evaluate(Path(directory) / 'followups.json',
+                                         modes=['default'], case_ids=ids, max_calls=2)
+        self.assertEqual(report['planned_calls'], 2)
+        for record, item in zip(report['results'], (c for c in evaluation.CASES if c['id'] in ids),
+                                strict=True):
+            self.assertTrue(record['held_out'])
+            self.assertEqual(record['criterion'], item['criterion'])
+            self.assertEqual(record['request']['messages'][1:],
+                             [*item['history'], {'role': 'user', 'content': item['user']}])
+
 
 if __name__ == '__main__':
     unittest.main()

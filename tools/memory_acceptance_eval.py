@@ -38,6 +38,14 @@ SEMANTIC_VERDICTS = {'faithful', 'unfaithful'}
 SEMANTIC_DIMENSIONS = ('condition', 'exception', 'negation', 'uncertainty', 'attribution')
 PROPOSAL_SEMANTIC_DIMENSIONS = ('scope', *SEMANTIC_DIMENSIONS)
 SEMANTIC_CHECKS = {'preserved', 'lost', 'not_applicable'}
+VALIDATOR_VARIANTS = ('production', 'state_comparison')
+STATE_COMPARISON = """
+Before writing user_memory, compare the durable state before and after Arda's
+observed words. If the same state is merely restated, leave the slot null.
+For a replacement, retain the old record's explicitly continuing uses and
+conditions when they still apply. Distinguish each continuing use from the
+specific decision that changed. Do not extend that decision to other uses.
+""".strip()
 
 
 class EvaluationBudgetError(RuntimeError):
@@ -312,10 +320,13 @@ def _final_state(before, final, proposals, seed_id, user_events, expected) -> di
 
 
 def run_case(case: dict, directory: Path, *, model_call,
-             budget: dict, on_progress=None, decision_condition='leave_pending') -> dict:
+             budget: dict, on_progress=None, decision_condition='leave_pending',
+             validator_variant='production') -> dict:
     """Analyze once, then apply that result through the real reflection path."""
     if decision_condition not in DECISION_CONDITIONS:
         raise ValueError('Unknown memory decision condition.')
+    if validator_variant not in VALIDATOR_VARIANTS:
+        raise ValueError('Unknown memory validator variant.')
     result = {
         'id': case['id'], 'split': case['split'],
         'failure_class': case['failure_class'],
@@ -379,7 +390,11 @@ def run_case(case: dict, directory: Path, *, model_call,
                     on_progress(result)
 
         try:
-            with patch.object(reflection, 'ollama_chat', counted_call):
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(reflection, 'ollama_chat', counted_call))
+                if validator_variant == 'state_comparison':
+                    stack.enter_context(patch.object(reflection, 'VALIDATION_PROMPT',
+                        reflection.VALIDATION_PROMPT + '\n\n' + STATE_COMPARISON))
                 analysis_started = time.perf_counter()
                 analysis = reflection.analyze_reflection_debug(
                     dialogue, existing, messages=case['messages'])
@@ -672,11 +687,14 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
              split: str = 'all', max_cases: int = 30, max_calls: int = 80,
              timeout_seconds: int = 120, max_seconds: int = 1800,
              model_call=None, temporary_factory=None,
-             overwrite: bool = False, decision_condition='leave_pending') -> dict:
+             overwrite: bool = False, decision_condition='leave_pending',
+             validator_variant='production') -> dict:
     if split not in {'all', 'dev', 'holdout'}:
         raise ValueError('Split must be all, dev, or holdout.')
     if decision_condition not in DECISION_CONDITIONS:
         raise ValueError('Unknown memory decision condition.')
+    if validator_variant not in VALIDATOR_VARIANTS:
+        raise ValueError('Unknown memory validator variant.')
     if not 1 <= max_cases <= 30 or not 1 <= max_calls <= 120 \
             or not 1 <= timeout_seconds <= 300 or not 1 <= max_seconds <= 7200:
         raise ValueError('Bounds: cases 1..30, calls 1..120, timeout 1..300s, total 1..7200s.')
@@ -695,6 +713,7 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
         'selected_split': split,
         'fixture_sha256': _digest(fixture), 'source_sha256': sources,
         'decision_condition': decision_condition,
+        'validator_variant': validator_variant,
         'decision_origin': ('deterministic_fixture' if decision_condition == 'fixture' else None),
         'inference_source': (('injected' if model_call else 'ollama') if live else 'none'),
         'model': None, 'model_metadata': None, 'model_settings': None,
@@ -779,7 +798,8 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
             with factory() as directory:
                 entry.update(run_case(case, Path(directory), model_call=model_call,
                                       budget=budget, on_progress=progress,
-                                      decision_condition=decision_condition))
+                                      decision_condition=decision_condition,
+                                      validator_variant=validator_variant))
             entry['status'] = 'complete'
             if entry.get('error'):
                 report['errors'].append({'case_id': case['id'],
@@ -806,6 +826,7 @@ def main(argv=None) -> int:
     parser.add_argument('--fixture', default=FIXTURE, type=Path)
     parser.add_argument('--decision-condition', choices=DECISION_CONDITIONS,
                         default='leave_pending')
+    parser.add_argument('--validator-variant', choices=VALIDATOR_VARIANTS, default='production')
     parser.add_argument('--score-report', type=Path)
     parser.add_argument('--semantic-review', type=Path)
     parser.add_argument('--split', choices=('all', 'dev', 'holdout'), default='all')
@@ -828,7 +849,8 @@ def main(argv=None) -> int:
                           max_calls=args.max_calls,
                           timeout_seconds=args.timeout_seconds,
                           max_seconds=args.max_seconds, overwrite=args.overwrite,
-                          decision_condition=args.decision_condition)
+                          decision_condition=args.decision_condition,
+                          validator_variant=args.validator_variant)
     print(json.dumps({'live': report['live'],
                       'prepared': len(report.get('prepared_cases', [])),
                       'completed': sum(row.get('status') == 'complete'

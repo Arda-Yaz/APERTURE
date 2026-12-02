@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing, nullcontext
+from datetime import datetime, timezone
 from functools import partial
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,11 @@ BASELINE_SELECTOR_PROMPT = (
 )
 TOOL_RECORD = re.compile(r'^\[(m[0-9]{11})\] \[([^\]]+)\]', re.MULTILINE)
 ACTOR_RECORD = re.compile(r'^- id=(m[0-9]{11}) \[([^\]]+)\]', re.MULTILINE)
+
+
+def _baseline_candidate_order(current, contextual, history, _documents):
+    """Reproduce the lexical-first order used before candidate diversity."""
+    return chain(current, contextual, history)
 
 
 def canonical_hash(data):
@@ -66,13 +73,17 @@ def seed_store(memory, store, fixture):
 def measure_case(memory, case, path, subjects, inactive, model_selector=None):
     row = dict(case)
     row.update(candidate_ids=None, candidate_bytes=None, selected_ids=None,
-               selector_error=None, selector_seconds=None)
+               selector_error=None, selector_seconds=None, inactive_candidate_ids=[],
+               candidate_ownership_tag_violations=[])
 
     def select(**request):
         candidates = [record['id'] for record in request['candidates']]
         row['candidate_ids'] = candidates
         row['candidate_bytes'] = sum(len(json.dumps(record, ensure_ascii=False).encode('utf-8'))
                                      for record in request['candidates'])
+        row['inactive_candidate_ids'] = [key for key in candidates if key in inactive]
+        row['candidate_ownership_tag_violations'] = [record['id'] for record in request['candidates']
+                                                     if subjects.get(record['id']) != record['subject']]
         if path == 'actor_fallback':
             raise RuntimeError('Synthetic selector-unavailable probe.')
         if model_selector is None:
@@ -165,7 +176,9 @@ def summarize(rows):
                                           and not row['inactive_ids_returned'] for row in corrections),
                                       len(corrections)),
         inactive_returns=sum(len(row['inactive_ids_returned']) for row in rows),
+        inactive_candidates=sum(len(row['inactive_candidate_ids']) for row in rows),
         ownership_tag_violations=sum(len(row['ownership_tag_violations']) for row in rows),
+        candidate_ownership_tag_violations=sum(len(row['candidate_ownership_tag_violations']) for row in rows),
         other_subject_returns=sum(len(row['other_subject_ids']) for row in rows),
     )
 
@@ -179,8 +192,13 @@ def installed_digest(client, model):
 
 
 def evaluate(output, *, live=False, model=None, group='all', older_per_owner=None,
-             distinctive_per_owner=None, selector_prompt='production'):
+             distinctive_per_owner=None, selector_prompt='production', candidate_policy='diverse',
+             timeout_seconds=TIMEOUT_SECONDS):
     output = Path(output).resolve()
+    if candidate_policy not in {'baseline', 'diverse'}:
+        raise ValueError('Unknown retrieval evaluation candidate policy.')
+    if not 1 <= timeout_seconds <= 120:
+        raise ValueError('Retrieval evaluation timeout must be between 1 and 120 seconds.')
     if output.is_relative_to((ROOT / 'data').resolve()):
         raise ValueError('Evaluation output cannot be under production data.')
     if output.exists():
@@ -215,6 +233,7 @@ def evaluate(output, *, live=False, model=None, group='all', older_per_owner=Non
 
     report = {
         'schema_version': 1,
+        'generated_at': datetime.now(timezone.utc).isoformat(),
         'synthetic_only': True,
         'python_version': sys.version,
         'fixture_sha256': {(FIXTURES / f'{name}.json').relative_to(ROOT).as_posix(): canonical_hash(fixture)
@@ -227,6 +246,7 @@ def evaluate(output, *, live=False, model=None, group='all', older_per_owner=Non
                          'tools/retrieval_eval.py')
         },
         'actor_selector_mode': 'live' if live else 'gold_id_mock',
+        'candidate_policy': candidate_policy,
         'model': None,
         'model_calls': 0,
         'history_older_per_owner': (memory._RETRIEVAL_OLDER_PER_OWNER if older_per_owner is None
@@ -245,7 +265,7 @@ def evaluate(output, *, live=False, model=None, group='all', older_per_owner=Non
         # The SDK otherwise adds its environment API key even with HTTPX trust_env disabled.
         with patch.dict(os.environ):
             os.environ.pop('OLLAMA_API_KEY', None)
-            client = ollama.Client(host=ENDPOINT, timeout=TIMEOUT_SECONDS,
+            client = ollama.Client(host=ENDPOINT, timeout=timeout_seconds,
                                    follow_redirects=False, trust_env=False)
         client_context = closing(client)
     with client_context as client, safety.TestTemporaryDirectory(dir=SCRATCH, prefix='aperture-retrieval-') as folder:
@@ -260,7 +280,7 @@ def evaluate(output, *, live=False, model=None, group='all', older_per_owner=Non
             runtime = resolve_inference_settings('retrieval')
             report['model'] = {
                 'name': model, 'digest': installed_digest(client, model), 'endpoint': ENDPOINT,
-                'timeout_seconds': TIMEOUT_SECONDS, 'retries': 0, 'max_calls': max_calls,
+                'timeout_seconds': timeout_seconds, 'retries': 0, 'max_calls': max_calls,
                 'transport': 'fixed_local_sdk',
                 'runtime_retrieval_settings': {
                     'model': runtime.model,
@@ -297,7 +317,9 @@ def evaluate(output, *, live=False, model=None, group='all', older_per_owner=Non
         if history_options:
             history_patch = patch.object(memory, '_retrieval_history',
                                          partial(memory._retrieval_history, **history_options))
-        with model_patch, history_patch:
+        candidate_patch = (patch.object(memory, '_retrieval_candidate_order', _baseline_candidate_order)
+                           if candidate_policy == 'baseline' else nullcontext())
+        with model_patch, history_patch, candidate_patch:
             for corpus_name, groups in corpora.items():
                 fixture = fixtures[corpus_name]
                 store = memory.MemoryStore(Path(folder) / f'{corpus_name}.db')
@@ -329,8 +351,12 @@ def main():
                         help='Override the production oldest-record reserve for a comparison.')
     parser.add_argument('--history-distinctive-per-owner', type=int, choices=(0, 1, 2),
                         help='Compare a bounded reserve of distinctive older records.')
+    parser.add_argument('--candidate-policy', choices=('baseline', 'diverse'), default='diverse',
+                        help='Use production diversity or replay the earlier lexical-first baseline.')
     parser.add_argument('--live', action='store_true', help='Use an already installed model on local Ollama.')
     parser.add_argument('--model', help='Installed model for --live (default: source default).')
+    parser.add_argument('--timeout-seconds', type=int, default=TIMEOUT_SECONDS,
+                        help='Local transport timeout per request in a live comparison.')
     parser.add_argument('--selector-prompt', choices=('production', 'baseline'), default='production',
                         help='Compare the earlier selector prompt with the production prompt in a live run.')
     args = parser.parse_args()
@@ -339,11 +365,13 @@ def main():
     if args.selector_prompt != 'production' and not args.live:
         parser.error('--selector-prompt requires --live')
     report = evaluate(args.output, live=args.live, model=args.model, group=args.group,
-                      older_per_owner=args.history_older_per_owner,
-                      distinctive_per_owner=args.history_distinctive_per_owner, selector_prompt=args.selector_prompt)
+                      older_per_owner=args.history_older_per_owner, candidate_policy=args.candidate_policy,
+                      distinctive_per_owner=args.history_distinctive_per_owner, selector_prompt=args.selector_prompt,
+                      timeout_seconds=args.timeout_seconds)
     print(json.dumps({
         'report': str(args.output),
         'actor_selector_mode': report['actor_selector_mode'],
+        'candidate_policy': report['candidate_policy'],
         'model_calls': report['model_calls'],
         'groups': {split: {path: item['metrics'] for path, item in paths.items()}
                    for split, paths in report['groups'].items()},

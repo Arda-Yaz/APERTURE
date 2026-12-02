@@ -1,0 +1,77 @@
+# Retrieval and conversation follow-up
+
+The comparisons used synthetic fixtures and local `qwen3.5:4b` with digest
+`d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`.
+The evaluators used temporary stores and disabled external tool dispatch.
+
+## Search candidate diversity
+
+The production candidate order now defers near-duplicate lexical results within
+each owner, then considers those results after the history window. The candidate
+record and byte budgets stay at 96 and 20,000. The previous order remains
+available in the evaluator as `--candidate-policy baseline`.
+
+| Offline group | Cases | Gold coverage and mock Recall@5, baseline | Diverse |
+|---|---:|---:|---:|
+| Historical | 36 | 28/28 | 28/28 |
+| Fresh | 10 | 6/6 | 6/6 |
+| Independent | 8 | 4/4 | 4/4 |
+| Pressure | 8 | 4/4 | 4/4 |
+| Depth | 8 | 3/4 | 3/4 |
+| Depth follow-up | 6 | 3/5 | 5/5 |
+
+All ordered candidate ID lists matched in the five controls. The six depth
+follow-up cases were also replayed with the live selector, where Recall@5 rose
+from 3/5 to 5/5 and the unanswerable case returned no result in either run.
+The separate live independent control retained Recall@5 at 4/4 and returned
+no results on all four unanswerable cases in both arms. Neither arm had a
+selector timeout in these two groups. The comparison used a 12-second
+per-request timeout and zero retries.
+
+```powershell
+foreach ($policy in @('baseline', 'diverse')) {
+    .\.venv\Scripts\python.exe -B tools\retrieval_eval.py --group all --candidate-policy $policy --output ".reliability-tmp/retrieval-$policy-offline.json"
+    foreach ($group in @('depth_followup', 'independent')) {
+        .\.venv\Scripts\python.exe -B tools\retrieval_eval.py --live --group $group --model qwen3.5:4b --timeout-seconds 12 --candidate-policy $policy --output ".reliability-tmp/retrieval-$group-$policy.json"
+    }
+}
+```
+
+The offline selector used the expected IDs present in each candidate list.
+The two live groups establish model selection on those cases. The separate
+depth group's remaining miss is outside this change.
+
+## Memory proposal validator
+
+The `state_comparison` variant asks the validator to compare the established
+state before and after the user's words, including which uses still apply.
+It is available only in the evaluator. On four frozen holdout cases, both arms
+produced one unwanted proposal across two rejection cases and proposed both
+expected changes. Direct review of the generated text found that both arms
+preserved the public board's emergency role and the saltwater condition for
+rinsing the tripod. Both incorrectly treated a one-off downtown library pickup
+as a recurring exception. This experiment leaves the production validator as is.
+
+```powershell
+$env:APERTURE_REQUIRE_REFLECTION_USER_MEMORY_APPROVAL = '1'
+$env:APERTURE_REFLECTION_MODEL = 'qwen3.5:4b'
+foreach ($variant in @('production', 'state_comparison')) {
+    .\.venv\Scripts\python.exe -B tools\memory_acceptance_eval.py --live --fixture evaluations/memory_acceptance/proposal_quality_followup.json --split holdout --decision-condition fixture --validator-variant $variant --max-cases 4 --max-calls 8 --timeout-seconds 12 --max-seconds 55 --output ".reliability-tmp/proposals-$variant.json"
+}
+```
+
+## Turkish follow-ups
+
+Two fixed histories now test the final actor response after a user correction.
+The meeting case checks the distinction between who writes the notes and who
+lists the headings. The measurement case checks whether the actor writes a
+one-sentence account of a perceived speedup without claiming a measured result.
+The live reply assigned the two meeting tasks to the correct speakers and
+added unrequested assumptions about preparation and heading choices. The
+measurement reply avoided unsupported numbers but asked where to write instead
+of composing the sentence. These are two inspected examples from the actor
+evaluator, which hands the model a fixed history and records its first response.
+
+```powershell
+.\.venv\Scripts\python.exe -B tools\conversation_eval.py --live --modes default --cases held_out_correction_followup held_out_unsupported_measurement --max-calls 2 --timeout 20 --output .reliability-tmp/conversation-followup.json
+```

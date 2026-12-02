@@ -69,6 +69,21 @@ def fake_model(decision):
 
 
 class MemoryAcceptanceEvaluationTests(unittest.TestCase):
+    def test_state_comparison_changes_only_the_validation_request(self):
+        original = reflection.VALIDATION_PROMPT
+        model, calls = fake_model('create')
+        with TestTemporaryDirectory() as directory:
+            report = evaluator.run_case(sample_case('create'), Path(directory),
+                                        model_call=model, validator_variant='state_comparison',
+                                        budget={'calls': 0, 'max_calls': 2,
+                                                'started': time.perf_counter(), 'max_seconds': 30})
+        self.assertIsNone(report['error'])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(evaluator.STATE_COMPARISON, calls[0]['messages'][0]['content'])
+        self.assertEqual(calls[1]['messages'][0]['content'],
+                         original + '\n\n' + evaluator.STATE_COMPARISON)
+        self.assertEqual(reflection.VALIDATION_PROMPT, original)
+
     def test_fixture_and_dry_run_select_dev_without_importing_app(self):
         fixture = evaluator.load_fixture()
         self.assertEqual(len(fixture['cases']), 30)
