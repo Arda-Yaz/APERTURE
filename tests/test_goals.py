@@ -1,7 +1,9 @@
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -185,6 +187,41 @@ class GoalTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.turn(goal_id, [response(calls=[('write_file', {'path':str(self.root / 'first.txt'), 'content':'first'})])])
         self.assertFalse((self.root / 'first.txt').exists())
+
+    def test_only_one_connection_can_dispatch_after_both_pass_preflight(self):
+        goal_id = self.start()
+        arguments = {'path': 'first.txt', 'content': 'first'}
+        ready = Barrier(2, timeout=5)
+
+        def attempt(store):
+            self.assertIsNone(store.replay_block(goal_id, 'write_file', arguments))
+            ready.wait()
+            try:
+                return store.begin_action(goal_id, 'write_file', arguments, 'call')
+            except goals.ActionBlocked:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            claimed = list(workers.map(attempt, [self.store, goals.GoalStore(self.path)]))
+        actions = self.store.actions(goal_id)
+        self.assertEqual(len(actions), 1)
+        self.assertCountEqual(claimed, [actions[0]['id'], None])
+        self.assertEqual(actions[0]['status'], 'pending')
+
+    def test_goal_paused_during_permission_never_dispatches(self):
+        goal_id = self.start()
+
+        def approve(*args, **kwargs):
+            self.store.transition(goal_id, 'paused')
+            return True
+
+        self.permission.side_effect = approve
+        calls = [('write_file', {'path': str(self.root / 'first.txt'), 'content': 'first'})]
+        self.turn(goal_id, [response(calls=calls), response('Stopped')])
+        self.assertFalse((self.root / 'first.txt').exists())
+        action, = self.store.actions(goal_id)
+        self.assertEqual(action['status'], 'blocked')
+        self.assertIsNotNone(action['result_event_id'])
 
     def test_summary_preserves_old_uncertain_action_and_remains_bounded(self):
         goal_id = self.start()

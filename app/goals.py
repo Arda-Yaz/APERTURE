@@ -13,6 +13,10 @@ MUTATING_TOOLS = {"write_file", "run_terminal", "open_app", "save_memory",
                   "save_self_memory", "forget_memory", "create_text", "update_text"}
 
 
+class ActionBlocked(ValueError):
+    """A goal action did not acquire authorization to dispatch."""
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -124,27 +128,55 @@ class GoalStore:
         return [dict(row) for row in rows]
 
     def replay_block(self, goal_id, tool_name, arguments):
-        self.require_active(goal_id)
+        with self._connect() as db:
+            return self._replay_block(db, goal_id, tool_name, action_key(tool_name, arguments))
+
+    @staticmethod
+    def _replay_block(db, goal_id, tool_name, fingerprint):
+        if db.execute("SELECT 1 FROM goals WHERE id=? AND status='active'", (goal_id,)).fetchone() is None:
+            return "GOAL_BLOCKED: Goal is no longer active."
         if tool_name not in MUTATING_TOOLS:
             return None
-        actions = self.actions(goal_id)
-        uncertain = [a for a in actions if a['tool_name'] in MUTATING_TOOLS
-                     and a['status'] in {'pending', 'error'} and not a['resolution']]
-        if uncertain:
+        attempts = db.execute("""
+            SELECT id, tool_name, fingerprint, status, resolution FROM actions
+            WHERE goal_id=? AND (
+                (status IN ('pending', 'error') AND resolution IS NULL)
+                OR (fingerprint=? AND (status='ok' OR resolution='succeeded'))
+            ) ORDER BY rowid
+        """, (goal_id, fingerprint)).fetchall()
+        uncertain = next((a for a in attempts if a['tool_name'] in MUTATING_TOOLS
+                          and a['status'] in {'pending', 'error'} and not a['resolution']), None)
+        if uncertain is not None:
             return ("GOAL_BLOCKED: Interrupted or failed mutation has uncertain effects. "
-                    "Inspect its effects, then use /goal resolve " + uncertain[0]['id'] + " succeeded|retry.")
-        fingerprint = action_key(tool_name, arguments)
-        if any(a['fingerprint'] == fingerprint and (a['status'] == 'ok' or a['resolution'] == 'succeeded') for a in actions):
+                    "Inspect its effects, then use /goal resolve " + uncertain['id'] + " succeeded|retry.")
+        if any(a['fingerprint'] == fingerprint and (a['status'] == 'ok' or a['resolution'] == 'succeeded')
+               for a in attempts):
             return "GOAL_BLOCKED: This mutation already succeeded or was user-confirmed; do not replay it."
         return None
 
     def begin_action(self, goal_id, tool_name, arguments, call_event_id):
-        self.require_active(goal_id)
         action_id, now = uuid.uuid4().hex, _now()
+        fingerprint = action_key(tool_name, arguments)
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            blocked = self._replay_block(db, goal_id, tool_name, fingerprint)
+            if blocked:
+                raise ActionBlocked(blocked)
             db.execute("INSERT INTO actions(id,goal_id,tool_name,fingerprint,status,call_event_id,created_at,updated_at) VALUES (?,?,?,?,'pending',?,?,?)",
-                       (action_id, goal_id, tool_name, action_key(tool_name, arguments), call_event_id, now, now))
+                       (action_id, goal_id, tool_name, fingerprint, call_event_id, now, now))
         return action_id
+
+    def record_undispatched_action(self, goal_id, tool_name, arguments, call_event_id,
+                                   status, result_event_id, result):
+        with self._connect() as db:
+            now = _now()
+            db.execute("""
+                INSERT INTO actions(id,goal_id,tool_name,fingerprint,status,call_event_id,
+                                    result_event_id,result,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+            """, (uuid.uuid4().hex, goal_id, tool_name, action_key(tool_name, arguments),
+                  status, call_event_id, result_event_id, str(result)[:4000], now, now))
+            db.execute("UPDATE goals SET updated_at=? WHERE id=?", (now, goal_id))
 
     def finish_action(self, action_id, status, result_event_id, result):
         with self._connect() as db:

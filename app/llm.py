@@ -7,7 +7,7 @@ from turn_evidence import (
     MemoryEvidenceText, annotate_tool_result, supplied_evidence, supplied_historical_tool_results,
 )
 
-from goals import get_store, goal_summary
+from goals import ActionBlocked, get_store, goal_summary
 
 from inference import role_chat, InferenceError
 from config import resolve_inference_settings
@@ -1107,12 +1107,18 @@ def chat(
                 allowed = tool_name == 'checkpoint_goal' or check_permission(tool_name, target, arguments=arguments)
                 if execution_session is not None and not execution_session.check_dispatch():
                     return execution_stop_answer()
-                if allowed:
-                    if goal_store is not None:
-                        # Durable intent must commit before any tool side effect.
+                if allowed and goal_store is not None:
+                    try:
                         action_id = goal_store.begin_action(
                             persistent_goal_id, tool_name, arguments, call_event['id'],
                         )
+                    except ActionBlocked as exc:
+                        blocked = str(exc)
+                if not allowed:
+                    result, result_status = "Permission denied by user.", "permission_denied"
+                elif blocked:
+                    result, result_status = blocked, "blocked"
+                else:
                     try:
                         if tool_name == 'save_memory':
                             # The model supplies only memory content. Its source
@@ -1135,8 +1141,6 @@ def chat(
                     except Exception as exc:
                         result = f"TOOL_ERROR: {type(exc).__name__}: {exc}"
                         result_status = "error"
-                else:
-                    result, result_status = "Permission denied by user.", "permission_denied"
 
             print(f"[RESULT] {str(result)[:500]}")
             result_event = record_tool_result(
@@ -1146,10 +1150,12 @@ def chat(
                             if result_status == 'ok' else result)
             if goal_store is not None:
                 if action_id is None:
-                    action_id = goal_store.begin_action(
+                    goal_store.record_undispatched_action(
                         persistent_goal_id, tool_name, argument_dict, call_event['id'],
+                        result_status, result_event['id'], result,
                     )
-                goal_store.finish_action(action_id, result_status, result_event['id'], result)
+                else:
+                    goal_store.finish_action(action_id, result_status, result_event['id'], result)
             hydrated = {event['id']: event for event in get_events_by_ids([call_event['id'], result_event['id']])}
             call_event = hydrated.get(call_event['id'])
             result_event = hydrated.get(result_event['id'])
