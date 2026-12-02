@@ -229,8 +229,15 @@ class TextWorkspaceTests(unittest.TestCase):
     def test_permissions_and_fail_closed_status(self):
         for mode in ['SAFE', 'BALANCED', 'AUTONOMOUS']:
             with patch.object(permissions, 'MODE', mode), patch.object(permissions, 'ask', return_value=False) as ask:
-                for tool in ws.WRITE_TOOLS:
-                    self.assertFalse(permissions.check_permission(tool, str(self.root) + ' :: report.txt'))
+                (self.root / 'existing.txt').write_text('old', encoding='utf-8')
+                base = json.loads(ws.snapshot_text(str(self.root), 'existing.txt'))
+                writes = {
+                    'create_text': {'path': 'report.txt'},
+                    'update_text': {'path': 'existing.txt', 'expected_fingerprint': base['fingerprint']},
+                }
+                for tool, fields in writes.items():
+                    arguments = {'root': str(self.root), 'content': 'new', **fields}
+                    self.assertFalse(permissions.check_permission(tool, arguments=arguments))
                     self.assertIn(tool, llm.TOOL_MAP)
                     self.assertIn(tool, goals.MUTATING_TOOLS)
                 self.assertEqual(ask.call_count, 2)

@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import test_goal_execution as fixtures
 import experience
 import llm
+import permissions
 import task_controller
 import workspace as ws
 import goals
@@ -13,8 +14,12 @@ response = fixtures.response
 
 
 class WorkspaceWriteExecutionTests(unittest.TestCase):
-    setUp = fixtures.ExecutionTests.setUp
     run_session = fixtures.ExecutionTests.run_session
+
+    def setUp(self):
+        fixtures.ExecutionTests.setUp(self)
+        self.stack.enter_context(patch.object(permissions, 'WORKSPACE', self.root))
+
     def args(self, path='report.txt', content='verified report'):
         return {'root': str(self.root), 'path': path, 'content': content}
 
@@ -43,6 +48,60 @@ class WorkspaceWriteExecutionTests(unittest.TestCase):
         self.assertEqual(actor.call_count, 1)
         self.assertIn('permission denied', result)
         self.permission.assert_called_with('create_text', str(self.root) + ' :: report.txt', arguments=args)
+
+    def test_cli_previews_new_content_before_explicit_denial(self):
+        self.permission.side_effect = permissions.check_permission
+        args = self.args(content='line\tvalue\r\nsecond')
+        with patch('builtins.input', return_value='n') as confirm:
+            result, _, _ = self.run_session(1, [response(calls=[('create_text', args)])])
+        confirm.assert_called_once()
+        prompt = next(call.args[0] for call in self.output.call_args_list
+                      if call.args[0].startswith('\n[PERMISSION]'))
+        self.assertIn('report.txt', prompt)
+        self.assertIn(r'"line\tvalue\r\n"', prompt)
+        self.assertIn('"second"', prompt)
+        self.assertIn('permission denied', result)
+        self.assertFalse((self.root / args['path']).exists())
+
+    def test_web_approval_uses_diff_and_rechecks_base_after_approval(self):
+        self.permission.side_effect = permissions.check_permission
+        target = self.root / 'report.txt'
+        target.write_bytes(b'old\r\nkeep\n')
+        args = self.args(content='new\nkeep\n')
+        args['expected_fingerprint'] = json.loads(ws.snapshot_text(args['root'], args['path']))['fingerprint']
+        def approve(tool, label, preview):
+            self.assertEqual(tool, 'update_text')
+            self.assertEqual(label, str(self.root) + ' :: report.txt')
+            self.assertIn(args['expected_fingerprint'], preview)
+            self.assertIn(r'-"old\r\n"', preview)
+            self.assertIn(r'+"new\n"', preview)
+            target.write_bytes(b'changed after review')
+            return True
+        token = permissions.write_permission_prompt.set(approve)
+        self.addCleanup(permissions.write_permission_prompt.reset, token)
+        result, _, _ = self.run_session(1, [response(calls=[('update_text', args)])])
+        self.assertIn('workspace conflict', result)
+        self.assertEqual(target.read_bytes(), b'changed after review')
+        self.assertEqual(self.store.actions(self.goal_id)[0]['status'], 'conflict')
+
+    def test_unpreviewable_writes_never_ask_and_report_no_effects(self):
+        self.permission.side_effect = permissions.check_permission
+        target = self.root / 'report.txt'
+        target.write_bytes(b'current')
+        with patch('builtins.input') as confirm:
+            for tool, args, expected in [
+                ('update_text', {**self.args(), 'expected_fingerprint': '0' * 64}, 'conflict'),
+                ('create_text', self.args(path='new.txt', content='é' * 2049), 'rejected'),
+            ]:
+                with self.subTest(tool=tool):
+                    with patch.object(llm, 'ollama_chat', return_value=response(calls=[(tool, args)])):
+                        answer = llm.chat([{'role': 'user', 'content': '/goal resume'}],
+                                          persistent_goal_id=self.goal_id)
+                    self.assertIn(expected, answer)
+                    self.assertEqual(self.store.actions(self.goal_id)[-1]['status'], expected)
+            confirm.assert_not_called()
+        self.assertEqual(target.read_bytes(), b'current')
+        self.assertFalse((self.root / 'new.txt').exists())
 
     def test_conflict_stops_ordinary_resume_without_legacy_fallback(self):
         target = self.root / 'report.txt'

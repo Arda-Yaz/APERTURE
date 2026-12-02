@@ -10,6 +10,7 @@ import copy
 import hashlib
 import tempfile
 import re
+from difflib import unified_diff
 from pathlib import Path, PureWindowsPath
 
 MAX_ENTRIES = 256                 # entries sorted in any one directory
@@ -497,8 +498,70 @@ def snapshot_text(root: str, path: str) -> str:
         return _text_result('snapshot_text', root, path, 'rejected', reason=str(exc)[:500])
 
 
+class WritePreviewError(ValueError):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+
+
 class _TextConflict(ValueError):
     pass
+
+
+def _new_text_bytes(content):
+    if not isinstance(content, str):
+        raise ValueError('content must be a string')
+    if len(content) > MAX_TEXT_BYTES:
+        raise ValueError('content exceeds 4096 UTF-8 bytes')
+    raw = content.encode('utf-8')
+    if len(raw) > MAX_TEXT_BYTES:
+        raise ValueError('content exceeds 4096 UTF-8 bytes')
+    _decode_text(raw)
+    return raw
+
+
+def _check_fingerprint(expected):
+    if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError('expected_fingerprint must be a lowercase SHA-256 hex digest')
+
+
+def _quoted_preview_lines(content):
+    for line in content.splitlines(keepends=True):
+        quoted = json.dumps(line, ensure_ascii=False)
+        yield ''.join(char if char.isprintable() else ascii(char)[1:-1] for char in quoted)
+
+
+def preview_text_write(tool, root, path, content, expected_fingerprint=None):
+    """Render the request and its inspected base before asking for approval."""
+    try:
+        raw = _new_text_bytes(content)
+        if tool == 'create_text':
+            _, target, _ = _scoped_text_target(root, path)
+            if target.exists():
+                raise _TextConflict('create target already exists')
+            lines = list(_quoted_preview_lines(content)) or ['""']
+            return f'New file · {len(raw)} UTF-8 bytes\n' + '\n'.join(lines)
+
+        _check_fingerprint(expected_fingerprint)
+        _, target, _ = _scoped_text_target(root, path)
+        if not target.exists():
+            raise _TextConflict('update target is absent')
+        snapshot = json.loads(snapshot_text(root, path))
+        if snapshot['status'] != 'ok':
+            raise ValueError(snapshot['reason'])
+        if snapshot['fingerprint'] != expected_fingerprint:
+            raise _TextConflict('target fingerprint differs from inspection')
+        changes = unified_diff(
+            list(_quoted_preview_lines(snapshot['content'])),
+            list(_quoted_preview_lines(content)),
+            fromfile='Current file', tofile='Proposed file', lineterm='',
+        )
+        diff = '\n'.join(changes) or 'The proposed content has identical bytes.'
+        return f'Update · {len(raw)} UTF-8 bytes\nBase SHA-256 {expected_fingerprint}\n{diff}'
+    except _TextConflict as exc:
+        raise WritePreviewError('conflict', str(exc)) from exc
+    except (OSError, ValueError, TypeError) as exc:
+        raise WritePreviewError('rejected', str(exc)[:500]) from exc
 
 
 def _publish_text(temp, target, update):
@@ -517,17 +580,10 @@ def _write_text(tool, root, path, content, expected=None):
     attempted = published = False
     status, effects, fields = 'rejected', 'none', {}
     try:
-        if not isinstance(content, str):
-            raise ValueError('content must be a string')
-        if len(content) > MAX_TEXT_BYTES:
-            raise ValueError('content exceeds 4096 UTF-8 bytes')
-        raw = content.encode('utf-8')
-        if len(raw) > MAX_TEXT_BYTES:
-            raise ValueError('content exceeds 4096 UTF-8 bytes')
-        _decode_text(raw)
+        raw = _new_text_bytes(content)
         update = tool == 'update_text'
-        if update and (not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected)):
-            raise ValueError('expected_fingerprint must be a lowercase SHA-256 hex digest')
+        if update:
+            _check_fingerprint(expected)
         selected, target, ancestors = _scoped_text_target(root, path)
         root, path = str(selected), target.relative_to(selected).as_posix()
         original = None

@@ -73,7 +73,7 @@ from tools import (
     run_terminal,
 )
 
-from permissions import check_permission, tool_enabled
+from permissions import WritePreviewError, check_permission, tool_enabled
 from task_controller import Assessment, assess_task, EvidenceBundle, verify_conversation_reply
 
 from memory import (
@@ -1108,7 +1108,11 @@ def chat(
                           or arguments.get("memory_id") or ""))
                 # Checkpoint only updates bound operational state; external tools
                 # retain the existing permission policy on every new dispatch.
-                allowed = tool_name == 'checkpoint_goal' or check_permission(tool_name, target, arguments=arguments)
+                preview_error = None
+                try:
+                    allowed = tool_name == 'checkpoint_goal' or check_permission(tool_name, target, arguments=arguments)
+                except WritePreviewError as exc:
+                    preview_error, allowed = exc, False
                 if execution_session is not None and not execution_session.check_dispatch():
                     return execution_stop_answer()
                 if allowed and goal_store is not None:
@@ -1118,7 +1122,12 @@ def chat(
                         )
                     except ActionBlocked as exc:
                         blocked = str(exc)
-                if not allowed:
+                if preview_error is not None:
+                    result_status = preview_error.status
+                    result = json.dumps({'tool': tool_name, 'status': result_status, 'effects': 'none',
+                                         'root': arguments['root'], 'path': arguments['path'],
+                                         'reason': str(preview_error)}, ensure_ascii=True)
+                elif not allowed:
                     result, result_status = "Permission denied by user.", "permission_denied"
                 elif blocked:
                     result, result_status = blocked, "blocked"

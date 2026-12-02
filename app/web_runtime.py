@@ -21,7 +21,7 @@ TERMINAL_EVENTS = {'completed', 'failed'}
 def _actor_worker(pipe: Connection):
     from experience import _get_store, end_episode
     from main import execute_turn, initial_messages, open_session, prepare_turn
-    from permissions import permission_prompt
+    from permissions import permission_prompt, write_permission_prompt
 
     episode_id = None
     turn_id = None
@@ -31,12 +31,13 @@ def _actor_worker(pipe: Connection):
     def emit(kind, **data):
         pipe.send((kind, data))
 
-    def permission(tool, target):
+    def permission(tool, target, preview=None):
         nonlocal closing
         if closing:
             return False
         permission_id = uuid4().hex
-        emit('permission', permission_id=permission_id, tool=tool, target=str(target))
+        fields = {'preview': preview} if preview is not None else {}
+        emit('permission', permission_id=permission_id, tool=tool, target=str(target), **fields)
         allowed = False
         deadline = monotonic() + PERMISSION_TIMEOUT
         while (remaining := deadline - monotonic()) > 0 and pipe.poll(remaining):
@@ -66,6 +67,7 @@ def _actor_worker(pipe: Connection):
         return wrapped
 
     token = permission_prompt.set(permission)
+    preview_token = write_permission_prompt.set(permission)
     try:
         while not closing and (request := pipe.recv()) is not None:
             # Any permission decision arriving after its deadline belongs to an old prompt.
@@ -96,6 +98,7 @@ def _actor_worker(pipe: Connection):
     except (EOFError, BrokenPipeError):
         pass
     finally:
+        write_permission_prompt.reset(preview_token)
         permission_prompt.reset(token)
         if episode_id is not None:
             end_episode(reason='web_session_end')

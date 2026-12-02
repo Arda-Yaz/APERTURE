@@ -2,7 +2,7 @@
 import os
 from contextvars import ContextVar
 from pathlib import Path
-from workspace import _root
+from workspace import WritePreviewError, _root, preview_text_write
 
 
 def resolve_mode(environ=None):
@@ -22,6 +22,7 @@ SCOPED_WRITES = {'create_text', 'update_text'}
 HOST_TOOLS = {'list_directory', 'read_file', 'write_file', 'open_app', 'run_terminal'}
 KNOWN_TOOLS = MEMORY_TOOLS | SCOPED_READS | SCOPED_WRITES | HOST_TOOLS
 permission_prompt = ContextVar('permission_prompt', default=None)
+write_permission_prompt = ContextVar('write_permission_prompt', default=None)
 
 
 def tool_enabled(tool_name):
@@ -65,7 +66,21 @@ def _automatic_permission(tool_name, arguments):
 
 def check_permission(tool_name: str, target: str = '', *, arguments=None) -> bool:
     decision = _automatic_permission(tool_name, arguments)
-    return ask(tool_name, target) if decision is None else decision
+    if decision is not None:
+        return decision
+    if tool_name in SCOPED_WRITES:
+        fields = {'root', 'path', 'content'}
+        if tool_name == 'update_text':
+            fields.add('expected_fingerprint')
+        if not isinstance(arguments, dict) or set(arguments) != fields:
+            raise WritePreviewError('rejected', 'Workspace write arguments do not match the required fields.')
+        # The proposed bytes and expected base come from this specific tool call.
+        preview = preview_text_write(tool_name, **arguments)
+        prompt = write_permission_prompt.get()
+        if prompt is not None:
+            return prompt(tool_name, target, preview)
+        return ask(tool_name, f'{target}\n\n{preview}')
+    return ask(tool_name, target)
 
 
 def historical_tool_visible(tool_name: str, arguments: dict) -> bool:

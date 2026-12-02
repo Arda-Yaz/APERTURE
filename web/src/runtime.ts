@@ -5,9 +5,9 @@ type RunPointer = { session_id: string; run_id: string }
 type RunRequest = { session_id?: string; message: string; goal_id?: string; goal_action?: 'resume' | 'run'; cycles?: number }
 type RunEvent = {
   id: string | number; type: string;
-  data: { episode_id?: string; turn_id?: string; message?: string; answer?: string; tool?: string; target?: string; permission_id?: string; allowed?: boolean; status?: string }
+  data: { episode_id?: string; turn_id?: string; message?: string; answer?: string; tool?: string; target?: string; preview?: string; permission_id?: string; allowed?: boolean; status?: string }
 }
-export type Permission = { id: string; tool: string; target: string }
+export type Permission = { id: string; tool: string; target: string; preview?: string }
 export type ActiveRun = RunPointer & {
   request: RunRequest; events: RunEvent[]; episode?: string; turn?: string; error?: string;
   answer?: string; phase: 'processing' | 'completed' | 'failed'; permission?: Permission
@@ -51,7 +51,7 @@ export function useRunner(onFinished: () => void) {
           if (!current || current.run_id !== pointer.run_id || current.events.some(item => item.id === record.id)) return current
           let permission = current.permission
           if (record.type === 'permission' && record.data.permission_id) {
-            permission = { id: record.data.permission_id, tool: record.data.tool || 'Tool', target: record.data.target || '' }
+            permission = { id: record.data.permission_id, tool: record.data.tool || 'Tool', target: record.data.target || '', preview: record.data.preview }
           }
           if (complete || failed || record.type === 'permission_resolved') permission = undefined
           return {

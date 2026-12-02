@@ -87,6 +87,7 @@ function App() {
     </div>
     {permission && <Dialog title="Tool permission required" description="Review the pending action before allowing this run to proceed.">
       <div className="permission-target"><ShieldAlert size={19}/><div><Badge tone="warning">{label(permission.tool)}</Badge><pre>{permission.target}</pre></div></div>
+      {'preview' in permission && typeof permission.preview === 'string' && <pre aria-label="Workspace write preview" tabIndex={0} style={{ maxHeight: '40vh' }}>{permission.preview}</pre>}
       {permissionError && <p className="form-error" role="alert">{permissionError}</p>}
       <div className="dialog-actions"><Button onClick={() => void decide(false)} disabled={deciding}>Deny</Button><Button variant="primary" onClick={() => void decide(true)} disabled={deciding}>Allow this action</Button></div>
     </Dialog>}
