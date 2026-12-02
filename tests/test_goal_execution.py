@@ -66,12 +66,22 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(actor.call_count, 2)
         self.assertEqual(self.read.call_count, 1)
         self.assertIn('cycle budget exhausted', result)
+        self.assertIn('could not verify completion', result)
+        self.assertIn('observed content', result)
+        self.assertNotIn('Cycle done', result)
+        events = experience.get_episode_events(experience._CURRENT_EPISODE_ID, limit=100)
+        replies = [e['content'] for e in events if e['event_type'] == 'assistant_message']
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn('Cycle done', replies[0])
         self.assertEqual(self.store.get(self.goal_id)['status'], 'active')
 
     def test_three_cycles_grounded_context_and_single_authorization(self):
-        self.judge.side_effect = [Assessment('incomplete', 'Inspect more.', (), ('More files.',)),
-                                  Assessment('incomplete', 'Inspect more.', (), ('More files.',)),
-                                  Assessment('satisfied', 'Report supported.', ('fixture',))]
+        def assess(goal, answer, evidence, **kwargs):
+            if self.judge.call_count < 3:
+                return Assessment('incomplete', 'Inspect more.', (), ('More files.',))
+            return Assessment('satisfied', 'Report supported.', tuple(evidence.eligible_refs))
+
+        self.judge.side_effect = assess
         captured = []
         responses = iter(self.read_cycle('first') + self.read_cycle('second') + self.read_cycle('third'))
         def actor(**kwargs):
@@ -142,12 +152,14 @@ class ExecutionTests(unittest.TestCase):
                 sequence = ([response(calls=calls)] if calls else []) + [response('All done')]
                 result, actor, _ = self.run_session(3, sequence)
                 self.assertIn('task assessment invalid', result)
+                self.assertNotIn('All done', result)
                 self.assertEqual(actor.call_count, len(sequence))
                 self.assertEqual(controller.call_count, 1)
         self.judge.side_effect = task_controller.assess_task
         with patch.object(task_controller, 'ollama_chat', side_effect=RuntimeError('offline')) as controller:
             result, actor, _ = self.run_session(3, self.read_cycle('failure'))
         self.assertIn('task assessment unavailable', result)
+        self.assertNotIn('Cycle done', result)
         self.assertEqual(controller.call_count, 1)
         self.assertEqual(actor.call_count, 2)
 
@@ -158,8 +170,15 @@ class ExecutionTests(unittest.TestCase):
         self.judge.side_effect = assess
         result, actor, _ = self.run_session(3, self.read_cycle('first'))
         self.assertIn('goal is inactive', result)
+        self.assertNotIn('Cycle done', result)
         self.assertNotIn('Stopped: objective assessed satisfied', result)
         self.assertEqual(actor.call_count, 2)
+
+    def test_satisfied_assessment_with_foreign_reference_stays_unverified(self):
+        self.judge.return_value = Assessment('satisfied', 'Uses a foreign reference.', ('foreign',))
+        result, _, _ = self.run_session(3, self.read_cycle('first'))
+        self.assertIn('task assessment invalid', result)
+        self.assertNotIn('Cycle done', result)
 
     def test_finalization_interrupt_or_recording_failure_overrides_satisfaction(self):
         for name, error, reason in [('maybe_reflect', KeyboardInterrupt(), 'user interrupted'),

@@ -1,7 +1,7 @@
 """Ephemeral, explicitly authorized bounded execution over the existing actor."""
 import hashlib
 
-from experience import record_event, start_turn
+from experience import record_assistant_message, record_event, start_turn
 from goals import MUTATING_TOOLS, action_key, get_store, goal_summary
 from task_controller import EvidenceBundle
 
@@ -105,7 +105,7 @@ def run_goal(messages, *, persistent_goal_id, cycles):
     """Execute synchronously; restarting APERTURE never restores this authorization."""
     validate_cycles(cycles)
     get_store().require_active(persistent_goal_id)
-    from llm import chat, get_current_goal
+    from llm import _current_tool_observations, chat, get_current_goal
     session = ExecutionSession(persistent_goal_id, cycles, start_turn(get_current_goal(messages)))
     print('[GOAL] Starting bounded execution')
     record_event(event_type='goal_execution_started', event_class='system', actor='system',
@@ -121,7 +121,7 @@ def run_goal(messages, *, persistent_goal_id, cycles):
                          metadata={'goal_id': persistent_goal_id})
             previous = len(session.seen)
             session.assessment = None
-            answer = chat(messages, persistent_goal_id=persistent_goal_id, execution_session=session)
+            chat(messages, persistent_goal_id=persistent_goal_id, execution_session=session)
             # The CLI displays the returned final answer once after this run.
             print(f'[GOAL] New observations: {len(session.seen) - previous}')
             if not session.check():
@@ -141,4 +141,17 @@ def run_goal(messages, *, persistent_goal_id, cycles):
                  turn_id=session.turn_id, content=session.stop_reason,
                  metadata={'goal_id': persistent_goal_id, 'cycles': session.cycle,
                            'tool_attempts': session.tool_attempts})
-    return (session.final_answer + "\n\n" if session.final_answer else "") + f"[GOAL] Stopped: {session.stop_reason}\n" + goal_summary(persistent_goal_id)
+    notice = f"[GOAL] Stopped: {session.stop_reason}"
+    if session.final_answer:
+        answer = session.final_answer + "\n\n" + notice
+    else:
+        observed = _current_tool_observations(session.evidence)
+        answer = "\n\n".join(part for part in (
+            "I could not verify completion of the requested task.", observed, notice,
+        ) if part)
+        messages.append({'role': 'assistant', 'content': answer})
+        try:
+            record_assistant_message(session.turn_id, answer)
+        except Exception:
+            answer += "\n\n[WARNING] Could not record the goal summary."
+    return answer + "\n" + goal_summary(persistent_goal_id)

@@ -117,7 +117,7 @@ class ReliabilityRuntimeTests(unittest.TestCase):
         self.assertEqual(failure['metadata']['stage'], 'answer_recording')
         self.assertEqual(self.memories.recent_records(), [])
 
-    def test_bounded_goal_cli_displays_completed_answer_and_warning_once(self):
+    def test_bounded_goal_cli_displays_unverified_status_and_continues(self):
         goals._STORE.create('Explain an original synthetic example')
         with patch.object(llm, 'ollama_chat', side_effect=[response('BOUNDED SYNTHETIC ANSWER'), conversation('NEXT ORDINARY ANSWER')]), \
                 patch.object(llm, 'assess_task', return_value=Assessment('insufficient_evidence', 'Synthetic no evidence.')), \
@@ -126,7 +126,8 @@ class ReliabilityRuntimeTests(unittest.TestCase):
                 patch('sys.stdout', new_callable=io.StringIO) as output:
             main.main()
         text = output.getvalue()
-        self.assertEqual(text.count('BOUNDED SYNTHETIC ANSWER'), 1)
+        self.assertNotIn('BOUNDED SYNTHETIC ANSWER', text)
+        self.assertEqual(text.count('could not verify completion'), 1)
         self.assertEqual(text.count('Memory updating failed'), 1)
         self.assertEqual(text.count('NEXT ORDINARY ANSWER'), 1)
         self.assertEqual(goals._STORE.unfinished()['status'], 'active')

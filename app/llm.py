@@ -74,7 +74,7 @@ from tools import (
 )
 
 from permissions import check_permission, tool_enabled
-from task_controller import assess_task, EvidenceBundle, verify_conversation_reply
+from task_controller import Assessment, assess_task, EvidenceBundle, verify_conversation_reply
 
 from memory import (
     save_memory,
@@ -753,9 +753,13 @@ def _decode_no_action_reply(answer, observations, *, goal, require_cli_response)
     return UNVERIFIED_ACTION if require_cli_response else answer
 
 
-def _grounded_action_answer(answer, assessment, evidence):
+def _assessment_has_grounded_completion(assessment, evidence):
     refs = set(assessment.evidence_refs) if assessment.status == 'satisfied' else set()
-    if not refs or not refs <= evidence.eligible_refs:
+    return bool(refs) and refs <= evidence.eligible_refs
+
+
+def _grounded_action_answer(answer, assessment, evidence):
+    if not _assessment_has_grounded_completion(assessment, evidence):
         return 'I could not verify completion of the requested task.'
     return answer
 
@@ -917,12 +921,7 @@ def chat(
         return reason
 
     def execution_stop_answer():
-        return finalize_answer(
-            messages, "Bounded execution stopped: " + execution_session.stop_reason,
-            turn_id=turn_id, used_action_tool=used_action_tool,
-            memory_operation_used=memory_operation_used,
-            execution_session=execution_session,
-        )
+        return "Bounded execution stopped: " + execution_session.stop_reason
 
     for step in range(
         MAX_STEPS
@@ -1017,9 +1016,14 @@ def chat(
                                    'omitted_pairs': evidence.omitted})
             # Safety can change during inference; it always wins over a verdict.
             if execution_session is not None:
-                execution_session.final_answer = answer
                 if not execution_session.check():
                     return execution_stop_answer()
+                if not _assessment_has_grounded_completion(assessment, evidence):
+                    if assessment.status == 'satisfied':
+                        assessment = Assessment('invalid', 'Completion lacks eligible result references.')
+                    execution_session.accept_assessment(assessment)
+                    return ''
+                execution_session.final_answer = answer
                 finalized = finalize_answer(messages, answer, turn_id=turn_id,
                                             used_action_tool=used_action_tool,
                                             memory_operation_used=memory_operation_used,
