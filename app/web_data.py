@@ -399,13 +399,28 @@ class WorkspaceData(PanelData):
         return {"available": True, "nodes": list(nodes.values()), "edges": edges}
 
 
-def goal_rows(path: Path):
+def goal_page(path: Path, limit, offset):
+    def read(db):
+        columns = _columns(db, "goals")
+        if not {"id", "objective", "status"} <= columns:
+            return page(None, limit, offset)
+        fields = _projection(columns, tuple(Goal.model_fields))
+        total = db.execute("SELECT COUNT(*) FROM goals").fetchone()[0]
+        items = [dict(row) for row in db.execute(
+            f"SELECT {fields} FROM goals ORDER BY updated_at DESC, id LIMIT ? OFFSET ?", (limit, offset))]
+        return {"items": items, "total": total, "available": True}
+
+    return ReadOnlyDatabase(path).read(read, page(None, limit, offset))
+
+
+def goal_row(path: Path, goal_id: str):
     def read(db):
         columns = _columns(db, "goals")
         if not {"id", "objective", "status"} <= columns:
             return None
         fields = _projection(columns, tuple(Goal.model_fields))
-        return [dict(row) for row in db.execute(f"SELECT {fields} FROM goals ORDER BY updated_at DESC, id")]
+        row = db.execute(f"SELECT {fields} FROM goals WHERE id=?", (goal_id,)).fetchone()
+        return dict(row) if row is not None else None
 
     return ReadOnlyDatabase(path).read(read, None)
 
@@ -420,6 +435,28 @@ def goal_actions(path: Path, goal_id: str):
             f"SELECT {fields} FROM actions WHERE goal_id = ? ORDER BY created_at, id", (goal_id,))]
 
     return ReadOnlyDatabase(path).read(read, [])
+
+
+def event_episodes(path: Path, event_ids):
+    ids = sorted(set(event_ids))
+    if not ids:
+        return {}
+
+    def read(db):
+        if not {"id", "episode_id"} <= _columns(db, "events") or "id" not in _columns(db, "episodes"):
+            return {}
+        links = {}
+        for offset in range(0, len(ids), 500):
+            group = ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in group)
+            links.update(db.execute(f"""
+                SELECT events.id, events.episode_id
+                FROM events JOIN episodes ON episodes.id = events.episode_id
+                WHERE events.id IN ({placeholders})
+            """, group))
+        return links
+
+    return ReadOnlyDatabase(path).read(read, {})
 
 
 def overview(data, evaluation_count):

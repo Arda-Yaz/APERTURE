@@ -189,8 +189,14 @@ class GoalStore:
         if resolution not in {'succeeded', 'retry'}:
             raise ValueError("Resolution must be succeeded or retry after inspecting effects.")
         with self._connect() as db:
-            cursor = db.execute("UPDATE actions SET resolution=?,updated_at=? WHERE id=? AND goal_id=? AND status IN ('pending','error') AND resolution IS NULL",
-                                (resolution, _now(), action_id, goal_id))
+            tool_names = sorted(MUTATING_TOOLS)
+            placeholders = ','.join('?' for _ in tool_names)
+            cursor = db.execute(f"""
+                UPDATE actions SET resolution=?,updated_at=?
+                WHERE id=? AND goal_id=? AND status IN ('pending','error') AND resolution IS NULL
+                  AND tool_name IN ({placeholders})
+                  AND EXISTS (SELECT 1 FROM goals WHERE id=actions.goal_id AND status IN ('active','paused'))
+            """, (resolution, _now(), action_id, goal_id, *tool_names))
             if cursor.rowcount != 1:
                 raise ValueError("No unresolved action with that identifier in this goal.")
 

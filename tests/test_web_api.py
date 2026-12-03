@@ -10,8 +10,10 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from isolation_support import TestTemporaryDirectory
+from goals import GoalStore
 from memory_panel_demo import create_demo_files
 from web_api import create_app
+from web_runtime import WebRuntime
 
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -88,6 +90,61 @@ class WebApiTests(unittest.TestCase):
     def test_custom_stores_require_an_explicit_runtime(self):
         with self.assertRaisesRegex(ValueError, "explicitly configured runtime"):
             create_app(memory_db=self.directory / "fixture.db")
+
+    def test_goal_management_is_explicit_and_bound_to_exact_ids(self):
+        self.runtime = WebRuntime()
+        client = self.client()
+        self.assertEqual(client.post("/api/goals", json={"objective": "Fixture objective"}).status_code, 403)
+        self.assertFalse(self.databases[2].exists())
+        headers = self.auth(client)
+
+        def post(path, body):
+            return client.post("/api/goals" + path, json=body, headers=headers)
+
+        self.assertEqual(post("", {"objective": " "}).status_code, 422)
+        created = post("", {"objective": " Fixture objective "})
+        self.assertEqual(created.status_code, 201)
+        goal_id = created.json()["id"]
+        self.assertEqual(created.json()["objective"], "Fixture objective")
+        self.assertEqual(post("", {"objective": "Second goal"}).status_code, 409)
+        self.assertEqual(post("/missing/transition", {"action": "pause"}).status_code, 404)
+
+        store = GoalStore(self.databases[2])
+        self.assertEqual(store.get(goal_id)["status"], "active")
+        read = store.begin_action(goal_id, "read_file", {}, "unavailable-event")
+        store.finish_action(read, "error", None, "Read failed")
+        first = store.begin_action(goal_id, "create_text", {"path": "fixture.txt"}, "source-new")
+        detail = client.get("/api/goals/" + goal_id).json()
+        self.assertEqual(detail["resolvable_action_ids"], [first])
+        self.assertEqual(detail["evidence_episodes"], {"source-new": "session-new"})
+        self.assertEqual(post(f"/{goal_id}/actions/{read}/resolution", {"resolution": "retry"}).status_code, 409)
+        self.assertEqual(post(f"/{goal_id}/transition", {"action": "pause"}).json()["status"], "paused")
+        self.assertEqual(post(f"/{goal_id}/actions/{first}/resolution", {"resolution": "retry"}).status_code, 200)
+        self.assertEqual(post(f"/{goal_id}/actions/{first}/resolution", {"resolution": "succeeded"}).status_code, 409)
+        self.assertEqual(post(f"/{goal_id}/transition", {"action": "complete"}).json()["status"], "completed")
+
+        next_id = post("", {"objective": "Another objective"}).json()["id"]
+        self.assertEqual(post(f"/{goal_id}/transition", {"action": "pause"}).status_code, 409)
+        self.assertEqual(store.get(next_id)["status"], "active")
+        self.assertEqual(post(f"/{next_id}/actions/{first}/resolution", {"resolution": "retry"}).status_code, 409)
+        self.assertEqual(post(f"/{next_id}/transition", {"action": "cancel"}).json()["status"], "cancelled")
+        first_page = client.get("/api/goals?limit=1&offset=0").json()
+        second_page = client.get("/api/goals?limit=1&offset=1").json()
+        self.assertEqual(first_page["total"], 2)
+        self.assertCountEqual([first_page["items"][0]["id"], second_page["items"][0]["id"]], [goal_id, next_id])
+
+    def test_goal_detail_survives_incomplete_legacy_evidence(self):
+        client = self.client(fixtures=False)
+        with closing(sqlite3.connect(self.databases[1])) as db, db:
+            db.execute("CREATE TABLE events (id TEXT)")
+            db.execute("INSERT INTO events (id) VALUES ('legacy-call')")
+        store = GoalStore(self.databases[2])
+        goal_id = store.create("Review synthetic writes")["id"]
+        action_id = store.begin_action(goal_id, "update_text", {}, "legacy-call")
+        result = client.get("/api/goals/" + goal_id)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["resolvable_action_ids"], [action_id])
+        self.assertEqual(result.json()["evidence_episodes"], {})
 
     def test_missing_stores_are_unavailable_and_reads_do_not_initialize_them(self):
         client = self.client(fixtures=False)

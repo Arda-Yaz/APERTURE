@@ -71,7 +71,7 @@ function App() {
     episodes: <Episodes route={route} revision={revision} />,
     approvals: <Approvals route={route} revision={revision} refresh={refresh} />,
     graph: <KnowledgeGraph route={route} revision={revision} />,
-    goals: <Goals route={route} revision={revision} runner={runner} />,
+    goals: <Goals route={route} revision={revision} runner={runner} refresh={refresh} />,
     evaluations: <Evaluations route={route} revision={revision} refresh={refresh} />,
     settings: <Settings {...settings} />,
   }

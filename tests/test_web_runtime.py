@@ -84,6 +84,21 @@ class WebWorkerTests(unittest.TestCase):
         self.await_event('completed', run)
         self.assertNotIn('permission', [event['type'] for event in self.runtime.events(**run)])
 
+    def test_goal_changes_wait_for_current_web_run(self):
+        root = Path(self.enterContext(TestTemporaryDirectory()))
+        goal_db = root / 'goals.db'
+        store = goals.GoalStore(goal_db)
+        goal = store.create('Fixture goal')
+        run = self.runtime.start(message='ask')
+        request = self.await_event('permission', run)
+        with self.assertRaisesRegex(RuntimeError, 'finish the current action'):
+            self.runtime.change_goal(goal_db, 'transition', goal['id'], 'paused')
+        self.assertEqual(store.get(goal['id'])['status'], 'active')
+        self.runtime.decide_permission(**run, permission_id=request['permission_id'], allow=False)
+        self.await_event('completed', run)
+        self.runtime.change_goal(goal_db, 'transition', goal['id'], 'paused')
+        self.assertEqual(store.get(goal['id'])['status'], 'paused')
+
     def test_stop_denies_pending_permission_and_can_run_again(self):
         run = self.runtime.start(message='ask')
         permission_id = self.await_event('permission', run)['permission_id']

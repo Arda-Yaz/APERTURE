@@ -12,7 +12,7 @@ Start from [installation and launch](docs/INSTALLATION.md). The Windows launcher
 | Episodes | Chronological observed, derived, and system events with source deep links and expandable technical details |
 | Approval Queue | Original evidence, proposed replacement comparison, and explicit approval or rejection through the existing store validation |
 | Knowledge Graph | Recorded provenance and supersession edges with search, relationship filters, navigation, and node inspection |
-| Goals | Stored progress, checkpoints, action outcomes, and explicit resume or bounded execution for eligible goals |
+| Goals | Paginated history, goal creation and lifecycle controls, checkpoints, action evidence and reconciliation, and explicit resume or bounded execution |
 | Evaluations | Archived and imported report summaries with mode, configuration, denominators, and completion information where present |
 | Settings | Resolved inference models, loopback Ollama status, memory policy, tool profile, and experimental feature flags |
 
@@ -38,7 +38,8 @@ All paths below use the `/api` prefix. Mutations require a same-origin request a
 | GET | `/proposals`, `/proposals/{id}`, `/goals`, `/goals/{id}` |
 | GET | `/evaluations`, `/evaluations/{id}` |
 | POST | `/proposals/{id}/decision`, `/evaluations/import` |
-| POST | `/runs`, `/runs/{session_id}/{run_id}/permissions/{permission_id}` |
+| POST | `/goals`, `/goals/{id}/transition`, `/goals/{id}/actions/{action_id}/resolution` |
+| POST | `/runs`, `/runs/{session_id}/{run_id}/stop`, `/runs/{session_id}/{run_id}/permissions/{permission_id}` |
 | GET (SSE) | `/runs/{session_id}/{run_id}/events` |
 
 ## Verification
@@ -61,5 +62,5 @@ The frontend dependency directory and build output, local databases, and generat
 
 - Existing episodes can lack retrieval traces and some historical stores can lack newer provenance fields. The views report the missing evidence. Records shown as supplied establish actor input. Claim-level support requires a separately recorded verification.
 - The graph covers stored provenance and supersession. Advanced cognitive relationships remain experimental runtime state. Settings report resolved values and experimental status.
-- Recorded episodes remain available after a browser reload. The live actor and its run state are process-local, with eight retained live sessions and eight recent runs per session. Streaming reports run and permission events through SSE. The existing synchronous actor delivers whole replies.
+- Recorded episodes remain available after a browser reload. The same browser tab can reattach in read-only mode to its latest retained run. Live state is process-local, with eight retained sessions and eight recent runs per session. A disconnect closes pending permissions. Stop prevents the next dispatch and lets an in-flight tool record its result or a synchronous inference call return or time out.
 - Imported evaluation summaries remain available for the server session. Launch-time and regression checks use synthetic evidence or controlled inference. Performance and semantic quality on any particular local Ollama model depend on the installed model and environment.

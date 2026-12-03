@@ -90,8 +90,12 @@ class SafeToolProfileTests(unittest.TestCase):
         self.assertTrue(permissions.check_permission(
             'read_source', arguments={'root': inside, 'path': 'sample.txt'}))
         with patch.object(permissions, 'ask', return_value=False) as ask:
+            with self.assertRaises(permissions.WritePreviewError):
+                permissions.check_permission(
+                    'create_text', arguments={'root': inside, 'path': 'sample.txt'})
+            ask.assert_not_called()
             self.assertFalse(permissions.check_permission(
-                'create_text', arguments={'root': inside, 'path': 'sample.txt'}))
+                'create_text', arguments={'root': inside, 'path': 'sample.txt', 'content': 'Sample text'}))
         ask.assert_called_once()
 
     def test_advanced_requires_explicit_profile_and_unknown_stays_denied(self):

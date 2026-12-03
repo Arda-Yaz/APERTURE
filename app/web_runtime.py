@@ -311,6 +311,21 @@ class WebRuntime:
             finally:
                 end_episode(reason='memory_review_complete')
 
+    def change_goal(self, goals_db, operation, *arguments):
+        from goals import GoalStore
+
+        with self._lock:
+            if self._closed or self._active is not None:
+                raise RuntimeError('Wait for APERTURE to finish the current action.')
+            store = GoalStore(goals_db)
+            handler = {'create': store.create, 'transition': store.transition, 'resolve': store.resolve}[operation]
+            if operation != 'create' and store.get(arguments[0]) is None:
+                raise KeyError('Unknown goal ID.')
+            try:
+                return handler(*arguments)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from None
+
     @staticmethod
     def _close_session(session):
         try:

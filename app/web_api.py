@@ -16,13 +16,13 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 import config
-from goals import DB_PATH as GOALS_DB
+from goals import DB_PATH as GOALS_DB, MUTATING_TOOLS
 from memory_panel_data import EXPERIENCE_DB, MEMORY_DB
 from permissions import MODE
 from web_runtime import TERMINAL_EVENTS
 from web_data import (
     REPORT_LIMIT, EvaluationSummary, Evaluations, Event, Goal, GoalAction,
-    Memory, Page, Proposal, Session, Turn, WorkspaceData, goal_actions, goal_rows,
+    Memory, Page, Proposal, Session, Turn, WorkspaceData, event_episodes, goal_actions, goal_page, goal_row,
     memory_page, overview, page, proposal_page,
 )
 
@@ -68,6 +68,18 @@ class PermissionDecision(Input):
 
 class ProposalDecision(Input):
     action: Literal["approve", "reject"]
+
+
+class GoalCreate(Input):
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+
+
+class GoalTransition(Input):
+    action: Literal["pause", "complete", "cancel"]
+
+
+class GoalResolution(Input):
+    resolution: Literal["succeeded", "retry"]
 
 
 class Acknowledgement(BaseModel):
@@ -125,6 +137,8 @@ class ProposalDetail(BaseModel):
 class GoalDetail(BaseModel):
     goal: Goal
     actions: list[GoalAction]
+    evidence_episodes: dict[str, str]
+    resolvable_action_ids: list[str]
 
 
 class GraphNode(BaseModel):
@@ -396,12 +410,33 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
 
     @application.get("/api/goals", response_model=Page[Goal])
     def goals(limit: Limit = 100, offset: Offset = 0):
-        return page(goal_rows(goals_db), limit, offset)
+        return goal_page(goals_db, limit, offset)
+
+    @application.post("/api/goals", response_model=Goal, status_code=201)
+    def create_goal(body: GoalCreate, request: Request):
+        return _runtime_call(request.app.state.runtime.change_goal, goals_db, "create", body.objective)
 
     @application.get("/api/goals/{goal_id}", response_model=GoalDetail)
     def goal(goal_id: Identifier):
-        return {"goal": _found(_item(goal_rows(goals_db), goal_id), "Goal"),
-                "actions": goal_actions(goals_db, goal_id)}
+        item = _found(goal_row(goals_db, goal_id), "Goal")
+        actions = goal_actions(goals_db, goal_id)
+        event_ids = {action[key] for action in actions for key in ("call_event_id", "result_event_id")
+                     if action[key]}
+        resolvable = [action["id"] for action in actions
+                      if item["status"] in {"active", "paused"} and action["tool_name"] in MUTATING_TOOLS
+                      and action["status"] in {"pending", "error"} and action["resolution"] is None]
+        return {"goal": item, "actions": actions, "resolvable_action_ids": resolvable,
+                "evidence_episodes": event_episodes(experience_db, event_ids)}
+
+    @application.post("/api/goals/{goal_id}/transition", response_model=Goal)
+    def transition_goal(goal_id: Identifier, body: GoalTransition, request: Request):
+        status = {"pause": "paused", "complete": "completed", "cancel": "cancelled"}[body.action]
+        return _runtime_call(request.app.state.runtime.change_goal, goals_db, "transition", goal_id, status)
+
+    @application.post("/api/goals/{goal_id}/actions/{action_id}/resolution", response_model=Acknowledgement)
+    def resolve_goal_action(goal_id: Identifier, action_id: Identifier, body: GoalResolution, request: Request):
+        _runtime_call(request.app.state.runtime.change_goal, goals_db, "resolve", goal_id, action_id, body.resolution)
+        return Acknowledgement()
 
     @application.get("/api/graph", response_model=Graph)
     def graph(q: Search = "", limit: Limit = 100, offset: Offset = 0):

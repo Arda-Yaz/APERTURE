@@ -1111,10 +1111,10 @@ def chat(
                 result, result_status = blocked, "blocked"
             elif tool_name not in turn_tools:
                 result = f"TOOL_ERROR: Unknown tool: {tool_name}"
-                result_status = "error"
+                result_status = "rejected"
             elif not isinstance(arguments, dict):
                 result = "TOOL_ERROR: Arguments must be an object."
-                result_status = 'rejected' if tool_name in {'create_text', 'update_text'} else 'error'
+                result_status = "rejected"
             elif tool_name in {'create_text', 'update_text'} and set(arguments) != (
                     {'root', 'path', 'content', 'expected_fingerprint'} if tool_name == 'update_text'
                     else {'root', 'path', 'content'}):

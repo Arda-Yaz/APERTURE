@@ -24,7 +24,7 @@ export type Goal = {
 }
 export type GoalAction = {
   id: string; tool_name: string; status: string; result?: unknown;
-  created_at?: string; call_event_id?: string; result_event_id?: string
+  created_at?: string; call_event_id?: string; result_event_id?: string; resolution?: string
 }
 export type TraceReference = { memory_id: string; subject?: string; category?: string; evidence_event_ids?: string[]; valid_from?: string; valid_until?: string }
 export type Trace = Record<string, unknown>

@@ -174,6 +174,15 @@ class GoalTests(unittest.TestCase):
         self.assertFalse((self.root / 'first.txt').exists())
         self.assertEqual(self.store.actions(goal_id)[-1]['status'], 'permission_denied')
 
+    def test_malformed_undispatched_mutation_does_not_block_valid_work(self):
+        goal_id = self.start()
+        target = self.root / 'first.txt'
+        calls = [('write_file', 'invalid'), ('write_file', {'path': str(target), 'content': 'first'})]
+        self.turn(goal_id, [response(calls=calls), response('Done')])
+        self.assertTrue(target.is_file())
+        self.permission.assert_called_once()
+        self.assertEqual([action['status'] for action in self.store.actions(goal_id)], ['rejected', 'ok'])
+
     def test_checkpoint_is_report_not_observation_or_completion(self):
         goal_id = self.start()
         self.turn(goal_id, [response(calls=[('checkpoint_goal', {'progress':'Everything done','next_action':''})]), response('All done')])
