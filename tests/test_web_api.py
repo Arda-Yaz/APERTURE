@@ -24,6 +24,7 @@ class TestRuntime:
         self.abandoned = []
         self.finish_stream = True
         self.stopped = False
+        self.stop_requests = []
 
     def start(self, **run):
         self.started.append(run)
@@ -35,12 +36,21 @@ class TestRuntime:
         events = [
             {"id": 1, "type": "permission", "data": {"permission_id": "p-1", "tool": "forget_memory"}},
         ]
-        if self.finish_stream:
+        if (session_id, run_id) in self.stop_requests:
+            events.append({"id": 2, "type": "stopped", "data": {}})
+        elif self.finish_stream:
             events.append({"id": 2, "type": "completed", "data": {"answer": "Recorded"}})
         return [event for event in events if event["id"] > after]
 
     def abandon_permissions(self, session_id, run_id):
         self.abandoned.append((session_id, run_id))
+
+    def permission_is_pending(self, session_id, run_id, permission_id):
+        return permission_id == "p-1" and (session_id, run_id) not in self.abandoned
+
+    def stop(self, session_id, run_id):
+        self.events(session_id, run_id)
+        self.stop_requests.append((session_id, run_id))
 
     def decide_permission(self, session_id, run_id, permission_id, allow):
         self.decisions.append((session_id, run_id, permission_id, allow))
@@ -181,6 +191,20 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(client.post(permission, headers=headers, json={"allow": "yes"}).status_code, 422)
         self.assertEqual(client.post(permission, headers=headers, json={"allow": False}).status_code, 200)
         self.assertIn(("opaque-session", "run-1", "p-1", False), self.runtime.decisions)
+        self.assertEqual(self.runtime.abandoned, [])
+
+    def test_run_stop_requires_local_authorization_and_observer_sees_terminal_event(self):
+        client = self.client(fixtures=False)
+        root = "/api/runs/opaque-session/run-1"
+        self.assertEqual(client.post(root + "/stop").status_code, 403)
+        self.assertEqual(self.runtime.stop_requests, [])
+        headers = self.auth(client)
+        self.assertEqual(client.post(root.replace("run-1", "missing") + "/stop", headers=headers).status_code, 404)
+        self.assertEqual(client.post(root + "/stop", headers=headers).status_code, 200)
+        self.assertEqual(self.runtime.stop_requests, [("opaque-session", "run-1")])
+        stream = client.get(root + "/events?observe=1")
+        self.assertIn('"type":"stopped"', stream.text)
+        self.assertNotIn("permission", stream.text)
         self.assertEqual(self.runtime.abandoned, [])
 
     def test_disconnecting_controlling_stream_abandons_pending_permission(self):

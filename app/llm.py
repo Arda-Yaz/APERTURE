@@ -75,6 +75,7 @@ from tools import (
 
 from permissions import WritePreviewError, check_permission, tool_enabled
 from task_controller import Assessment, assess_task, EvidenceBundle, verify_conversation_reply
+from run_cancellation import run_cancelled
 
 from memory import (
     save_memory,
@@ -92,6 +93,7 @@ MAX_STEPS = 8
 ACTION_STATUS_PREFIX = 'APERTURE_ACTION_STATUS:'
 CONVERSATION_PREFIX = 'APERTURE_CONVERSATION:'
 UNVERIFIED_ACTION = 'I could not verify the requested outcome. No matching tool result was recorded for this turn.'
+RUN_STOPPED = 'Run stopped by user.'
 
 
 ACTOR_OPTIONS = {
@@ -663,6 +665,11 @@ def _postprocess_answer(
 def finalize_answer(messages, answer: str, *, turn_id: str,
                     used_action_tool: bool, memory_operation_used: bool,
                     execution_session=None, tool_observations='', evidence_trace=None):
+    if run_cancelled():
+        if execution_session is not None:
+            execution_session.stop(RUN_STOPPED)
+        record_turn_stopped(turn_id, reason=RUN_STOPPED)
+        return RUN_STOPPED
     pending = [str(event['content']) for event in get_turn_events(turn_id)
                if event.get('event_type') == 'tool_result'
                and event.get('metadata', {}).get('tool_name') == 'save_memory'
@@ -853,6 +860,16 @@ def chat(
     turn_id = (execution_session.turn_id if execution_session is not None
                else start_turn(goal))
 
+    def stop_incomplete(reason):
+        record_turn_stopped(turn_id, reason=reason)
+        if execution_session is not None:
+            execution_session.stop(reason)
+        # A stopped generation cannot become evidence for reflection.
+        return reason
+
+    if run_cancelled():
+        return stop_incomplete(RUN_STOPPED)
+
     available_tools = (
         get_tools_for_goal(
             goal
@@ -912,14 +929,6 @@ def chat(
     memory_operation_used = False
     incomplete_retry_used = False
 
-    def stop_incomplete(reason):
-        record_turn_stopped(turn_id, reason=reason)
-        if execution_session is not None:
-            execution_session.stop(reason)
-        # A stopped generation is not an assistant observation or a source for
-        # reflection/state/memory formation.
-        return reason
-
     def execution_stop_answer():
         return "Bounded execution stopped: " + execution_session.stop_reason
 
@@ -927,6 +936,8 @@ def chat(
         MAX_STEPS
     ):
 
+        if run_cancelled():
+            return stop_incomplete(RUN_STOPPED)
         if execution_session is not None and not execution_session.check():
             return execution_stop_answer()
 
@@ -939,7 +950,11 @@ def chat(
                                    think=True, options=ACTOR_OPTIONS)
             reply = plain_message(response.message)
         except InferenceError as exc:
+            if run_cancelled():
+                return stop_incomplete(RUN_STOPPED)
             return stop_incomplete('Actor failed: ' + str(exc))
+        if run_cancelled():
+            return stop_incomplete(RUN_STOPPED)
         reason = getattr(response, 'done_reason', None)
         incomplete = (reason in {'length', 'max_tokens'} or
                       (not reply.get('tool_calls') and not str(reply.get('content', '')).strip()))
@@ -1006,6 +1021,8 @@ def chat(
             if assessment is None:
                 assessment = assess_task(controller_goal, answer, evidence, reports=reports,
                                          check_file_target=require_cli_response and persistent_goal_id is None)
+                if run_cancelled():
+                    return stop_incomplete(RUN_STOPPED)
                 assessment_cache[fingerprint] = assessment
             record_event(event_type='task_assessment', event_class='derived', actor='task_controller',
                          turn_id=turn_id, content=assessment.rationale,
@@ -1055,6 +1072,8 @@ def chat(
             .tool_calls
         ):
 
+            if run_cancelled():
+                return stop_incomplete(RUN_STOPPED)
             if execution_session is not None and not execution_session.before_tool():
                 return execution_stop_answer()
 
@@ -1113,6 +1132,8 @@ def chat(
                     allowed = tool_name == 'checkpoint_goal' or check_permission(tool_name, target, arguments=arguments)
                 except WritePreviewError as exc:
                     preview_error, allowed = exc, False
+                if run_cancelled():
+                    return stop_incomplete(RUN_STOPPED)
                 if execution_session is not None and not execution_session.check_dispatch():
                     return execution_stop_answer()
                 if allowed and goal_store is not None:
@@ -1122,7 +1143,9 @@ def chat(
                         )
                     except ActionBlocked as exc:
                         blocked = str(exc)
-                if preview_error is not None:
+                if run_cancelled():
+                    result, result_status = RUN_STOPPED, "blocked"
+                elif preview_error is not None:
                     result_status = preview_error.status
                     result = json.dumps({'tool': tool_name, 'status': result_status, 'effects': 'none',
                                          'root': arguments['root'], 'path': arguments['path'],
@@ -1169,6 +1192,8 @@ def chat(
                     )
                 else:
                     goal_store.finish_action(action_id, result_status, result_event['id'], result)
+            if run_cancelled():
+                return stop_incomplete(RUN_STOPPED)
             hydrated = {event['id']: event for event in get_events_by_ids([call_event['id'], result_event['id']])}
             call_event = hydrated.get(call_event['id'])
             result_event = hydrated.get(result_event['id'])

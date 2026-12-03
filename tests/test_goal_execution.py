@@ -3,6 +3,7 @@ import json
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -18,6 +19,7 @@ import llm
 from task_controller import Assessment
 import task_controller
 import main
+from run_cancellation import cancel_check
 
 
 def response(content='', calls=()):
@@ -179,6 +181,38 @@ class ExecutionTests(unittest.TestCase):
         result, _, _ = self.run_session(3, self.read_cycle('first'))
         self.assertIn('task assessment invalid', result)
         self.assertNotIn('Cycle done', result)
+
+    def test_stop_while_actor_is_running_discards_its_tool_requests(self):
+        stopped = Event()
+        self.addCleanup(cancel_check.reset, cancel_check.set(stopped.is_set))
+
+        def actor(**_):
+            stopped.set()
+            return response(calls=[('write_file', {'path': 'first', 'content': 'x'})])
+
+        result, calls, messages = self.run_session(1, actor)
+        self.assertIn('Run stopped by user', result)
+        calls.assert_called_once()
+        self.write.assert_not_called()
+        self.assertEqual(self.store.actions(self.goal_id), [])
+        self.assertEqual([m['role'] for m in messages], ['user'])
+
+    def test_stop_keeps_in_flight_result_and_blocks_later_calls(self):
+        stopped = Event()
+        self.addCleanup(cancel_check.reset, cancel_check.set(stopped.is_set))
+
+        def write(**_):
+            stopped.set()
+            return 'File written'
+
+        self.write.side_effect = write
+        calls = [('write_file', {'path': path, 'content': 'x'}) for path in ('first', 'second')]
+        result, _, _ = self.run_session(1, [response(calls=calls)])
+        self.assertIn('Run stopped by user', result)
+        self.write.assert_called_once()
+        action, = self.store.actions(self.goal_id)
+        self.assertEqual(action['status'], 'ok')
+        self.assertEqual(len(experience.get_events_by_ids([action['result_event_id']])), 1)
 
     def test_finalization_interrupt_or_recording_failure_overrides_satisfaction(self):
         for name, error, reason in [('maybe_reflect', KeyboardInterrupt(), 'user interrupted'),

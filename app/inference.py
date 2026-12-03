@@ -7,6 +7,7 @@ import ollama
 from pydantic import ValidationError
 
 from config import resolve_inference_settings
+from run_cancellation import run_cancelled
 
 
 class InferenceError(RuntimeError):
@@ -18,6 +19,7 @@ class InferenceError(RuntimeError):
         'timeout': 'Ollama inference timed out.',
         'malformed_response': 'Ollama returned a malformed response.',
         'server_error': 'Ollama could not complete inference.',
+        'cancelled': 'The current run was stopped.',
     }
 
     def __init__(self, code, *, role='actor'):
@@ -49,6 +51,8 @@ def _validate_response(response, role):
 
 
 def chat(*, role='actor', **kwargs):
+    if run_cancelled():
+        raise InferenceError('cancelled', role=role)
     settings = resolve_inference_settings(role)
     kwargs.setdefault('model', settings.model)
     if kwargs.get('stream'):
@@ -70,8 +74,13 @@ def chat(*, role='actor', **kwargs):
     with ollama.Client(host=settings.host, timeout=settings.timeout_seconds,
                        follow_redirects=False) as client:
         for attempt in range(settings.retries + 1):
+            if run_cancelled():
+                raise InferenceError('cancelled', role=role)
             try:
-                return _validate_response(client.chat(**kwargs), role)
+                response = client.chat(**kwargs)
+                if run_cancelled():
+                    raise InferenceError('cancelled', role=role)
+                return _validate_response(response, role)
             except (TimeoutError, httpx.TimeoutException):
                 failure = InferenceError('timeout', role=role)
             except (ConnectionError, httpx.NetworkError):

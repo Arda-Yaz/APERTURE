@@ -9,13 +9,23 @@ from threading import RLock, Thread
 from time import monotonic
 from uuid import uuid4
 
+from run_cancellation import cancel_check, run_cancelled
+
 
 LOGGER = logging.getLogger(__name__)
 PERMISSION_TIMEOUT = 90
 MAX_SESSIONS = 8
 MAX_RUNS_PER_SESSION = 8
 MAX_EVENTS_PER_RUN = 512
-TERMINAL_EVENTS = {'completed', 'failed'}
+TERMINAL_EVENTS = {'completed', 'failed', 'stopped'}
+
+
+def _worker_entry(worker, pipe, stop_event):
+    token = cancel_check.set(stop_event.is_set)
+    try:
+        worker(pipe)
+    finally:
+        cancel_check.reset(token)
 
 
 def _actor_worker(pipe: Connection):
@@ -33,7 +43,7 @@ def _actor_worker(pipe: Connection):
 
     def permission(tool, target, preview=None):
         nonlocal closing
-        if closing:
+        if closing or run_cancelled():
             return False
         permission_id = uuid4().hex
         fields = {'preview': preview} if preview is not None else {}
@@ -46,7 +56,7 @@ def _actor_worker(pipe: Connection):
                 closing = True
                 break
             elif reply.get('permission_id') == permission_id:
-                allowed = monotonic() < deadline and reply.get('allow') is True
+                allowed = monotonic() < deadline and reply.get('allow') is True and not run_cancelled()
                 break
         emit('permission_resolved', permission_id=permission_id, allowed=allowed)
         return allowed
@@ -82,10 +92,15 @@ def _actor_worker(pipe: Connection):
                     store.append_event = observe(store.append_event)
                     episode_id = open_session('web')
                 emit('episode', episode_id=episode_id)
+                if run_cancelled():
+                    emit('stopped', episode_id=episode_id)
+                    continue
                 message = request['message']
                 status, goal_id, execute = prepare_turn(message, expected_goal_id=request['goal_id'])
                 answer = execute_turn(messages, message, goal_id) if execute else status
-                if stopped:
+                if run_cancelled():
+                    emit('stopped', episode_id=episode_id, turn_id=turn_id)
+                elif stopped:
                     emit('failed', message=stopped, episode_id=episode_id, turn_id=turn_id)
                 else:
                     emit('completed', answer=answer, episode_id=episode_id, turn_id=turn_id)
@@ -121,6 +136,7 @@ class Run:
 class Session:
     pipe: Connection
     process: object
+    stop_event: object
     runs: dict[str, Run] = field(default_factory=dict)
 
 
@@ -156,7 +172,9 @@ class WebRuntime:
                     self._close_session(self._sessions.pop(next(iter(self._sessions))))
                 session_id = uuid4().hex
                 pipe, worker_pipe = self._context.Pipe()
-                process = self._context.Process(target=self._worker, args=(worker_pipe,), daemon=True)
+                stop_event = self._context.Event()
+                process = self._context.Process(target=_worker_entry, args=(self._worker, worker_pipe, stop_event),
+                                                daemon=True)
                 try:
                     process.start()
                 except Exception:
@@ -164,7 +182,7 @@ class WebRuntime:
                     raise
                 finally:
                     worker_pipe.close()
-                self._sessions[session_id] = Session(pipe, process)
+                self._sessions[session_id] = Session(pipe, process, stop_event)
             session = self._sessions.get(session_id)
             if session is None or not session.process.is_alive():
                 raise KeyError('Live session is no longer available.')
@@ -174,6 +192,7 @@ class WebRuntime:
                 session.runs.pop(next(iter(session.runs)))
             run = Run()
             run.append('status', {'status': 'processing'})
+            session.stop_event.clear()
             try:
                 session.pipe.send({'message': message, 'goal_id': goal_id})
             except (EOFError, OSError) as exc:
@@ -197,10 +216,15 @@ class WebRuntime:
                                 continue
                         elif kind == 'permission_resolved':
                             run.pending_permission = None
-                        run.append(kind, data)
                         if kind in TERMINAL_EVENTS:
+                            run.pending_permission = None
+                            if session.stop_event.is_set():
+                                kind = 'stopped'
+                                data = {key: data[key] for key in ('episode_id', 'turn_id') if key in data}
+                            run.append(kind, data)
                             self._active = None
                             return
+                        run.append(kind, data)
                 elif not session.process.is_alive():
                     raise EOFError
         except (EOFError, OSError, RuntimeError, ValueError):
@@ -219,6 +243,23 @@ class WebRuntime:
         with self._lock:
             _, run = self._run(session_id, run_id)
             return [event for event in run.events if event['id'] > after]
+
+    def permission_is_pending(self, session_id, run_id, permission_id):
+        with self._lock:
+            if self._active != (session_id, run_id):
+                return False
+            _, run = self._run(session_id, run_id)
+            return not run.permissions_abandoned and run.pending_permission == permission_id
+
+    def stop(self, session_id, run_id):
+        with self._lock:
+            session, run = self._run(session_id, run_id)
+            if self._active != (session_id, run_id):
+                return
+            if not session.stop_event.is_set():
+                session.stop_event.set()
+                run.append('status', {'status': 'stopping'})
+            self.abandon_permissions(session_id, run_id)
 
     def decide_permission(self, session_id, run_id, permission_id, allow):
         with self._lock:

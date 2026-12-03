@@ -19,6 +19,7 @@ import config
 from goals import DB_PATH as GOALS_DB
 from memory_panel_data import EXPERIENCE_DB, MEMORY_DB
 from permissions import MODE
+from web_runtime import TERMINAL_EVENTS
 from web_data import (
     REPORT_LIMIT, EvaluationSummary, Evaluations, Event, Goal, GoalAction,
     Memory, Page, Proposal, Session, Turn, WorkspaceData, goal_actions, goal_rows,
@@ -435,8 +436,13 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
                       permission_id, decision.allow)
         return Acknowledgement()
 
+    @application.post("/api/runs/{session_id}/{run_id}/stop", response_model=Acknowledgement)
+    def stop_run(session_id: Identifier, run_id: Identifier, request: Request):
+        _runtime_call(request.app.state.runtime.stop, session_id, run_id)
+        return Acknowledgement()
+
     @application.get("/api/runs/{session_id}/{run_id}/events")
-    async def stream(session_id: Identifier, run_id: Identifier, request: Request):
+    async def stream(session_id: Identifier, run_id: Identifier, request: Request, observe: bool = False):
         runtime = request.app.state.runtime
         last_id = request.headers.get("last-event-id", "0")
         if not re.fullmatch(r"[0-9]{1,12}", last_id):
@@ -447,7 +453,7 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
         async def updates():
             nonlocal cursor
             stream_key = (session_id, run_id)
-            controlling = stream_key not in controlling_streams
+            controlling = not observe and stream_key not in controlling_streams
             if controlling:
                 controlling_streams.add(stream_key)
             rows = snapshot
@@ -457,10 +463,17 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
                 while not await request.is_disconnected():
                     for row in rows:
                         event = StreamEvent.model_validate(row)
-                        finished = event.type in {"completed", "failed"}
+                        finished = event.type in TERMINAL_EVENTS
                         if event.id > cursor:
-                            yield f"id: {event.id}\ndata: {event.model_dump_json()}\n\n"
                             cursor = event.id
+                            if event.type == "permission" and not (
+                                controlling and await run_in_threadpool(
+                                    runtime.permission_is_pending, session_id, run_id, event.data["permission_id"],
+                                )
+                            ):
+                                continue
+                            if event.type != "permission_resolved" or controlling:
+                                yield f"id: {event.id}\ndata: {event.model_dump_json()}\n\n"
                         if finished:
                             return
                     await asyncio.sleep(0.2)

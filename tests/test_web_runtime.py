@@ -18,6 +18,7 @@ import goals
 import main
 import memory
 import permissions
+from run_cancellation import run_cancelled
 from web_runtime import WebRuntime, _actor_worker
 
 
@@ -34,6 +35,12 @@ def controlled_worker(pipe):
             decision = pipe.recv()
             pipe.send(('permission_resolved', {'permission_id': 'test-permission',
                                                'allowed': decision['allow']}))
+        if message == 'tool in flight':
+            pipe.send(('tool_call', {'tool': 'test action'}))
+            deadline = monotonic() + 4
+            while not run_cancelled() and monotonic() < deadline:
+                sleep(0.01)
+            pipe.send(('tool_result', {'tool': 'test action', 'status': 'ok'}))
         pipe.send(('completed', {'answer': ', '.join(messages)}))
 
 
@@ -76,6 +83,36 @@ class WebWorkerTests(unittest.TestCase):
         self.assertFalse(self.await_event('permission_resolved', run)['allowed'])
         self.await_event('completed', run)
         self.assertNotIn('permission', [event['type'] for event in self.runtime.events(**run)])
+
+    def test_stop_denies_pending_permission_and_can_run_again(self):
+        run = self.runtime.start(message='ask')
+        permission_id = self.await_event('permission', run)['permission_id']
+        self.assertTrue(self.runtime.permission_is_pending(**run, permission_id=permission_id))
+        self.runtime.stop(**run)
+        self.assertFalse(self.runtime.permission_is_pending(**run, permission_id=permission_id))
+        self.assertFalse(self.await_event('permission_resolved', run)['allowed'])
+        self.await_event('stopped', run)
+        self.assertNotIn('completed', [event['type'] for event in self.runtime.events(**run)])
+        with self.assertRaises(RuntimeError):
+            self.runtime.decide_permission(**run, permission_id=permission_id, allow=True)
+
+        next_run = self.runtime.start(run['session_id'], message='ask')
+        pending = self.await_event('permission', next_run)['permission_id']
+        self.runtime.stop(**run)
+        self.runtime.decide_permission(**next_run, permission_id=pending, allow=True)
+        self.assertTrue(self.await_event('permission_resolved', next_run)['allowed'])
+        self.await_event('completed', next_run)
+
+    def test_stop_preserves_in_flight_tool_result_before_terminal_event(self):
+        run = self.runtime.start(message='tool in flight')
+        self.await_event('tool_call', run)
+        self.runtime.stop(**run)
+        self.await_event('stopped', run)
+        events = self.runtime.events(**run)
+        self.assertEqual([event['type'] for event in events],
+                         ['status', 'tool_call', 'status', 'tool_result', 'stopped'])
+        self.assertEqual(events[2]['data']['status'], 'stopping')
+        self.assertEqual(events[3]['data']['status'], 'ok')
 
 
 class WebDecisionTests(unittest.TestCase):

@@ -3,7 +3,7 @@ import { ArrowRight, ArrowUp, AudioWaveform, Braces, Command, Fingerprint, Histo
 import { endpoint, key, useApi, type Rows, type Session, type Trace, type TraceReference, type Turn, type TurnDetail } from './api'
 import { Badge, Button, DataUnavailable, date, dateTime, Definition, EventCard, Feedback, Id, label, LinkLine, Links, PageHeading, Pagination, Panel, SearchBox, SourceEvent, State } from './components'
 import { href, navigate, type Route } from './routing'
-import type { Runner } from './runtime'
+import { runInProgress, type Runner } from './runtime'
 
 function TraceInspector({ trace, detail, replyId }: { trace: Trace | null; detail: TurnDetail; replyId: string }) {
   if (!trace) return <State kind="unavailable" title="No trace recorded for this response.">Older turns and some execution paths have no recorded retrieval evidence.</State>
@@ -49,6 +49,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   const [offset, setOffset] = useState(0)
   const [trackRun, setTrackRun] = useState(false)
   const draft = route.query.get('new') === '1'
+  const [restoreDraft, setRestoreDraft] = useState(draft)
   const sessions = useApi<Rows<Session>>(endpoint('/sessions', { q: search, limit: 20, offset }), revision)
   const selected = draft ? null : route.query.get('session') ?? sessions.data?.items[0]?.id
   const session = useApi<{ session: Session; turns: Turn[] }>(selected ? '/sessions/' + key(selected) : null, revision)
@@ -57,17 +58,18 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   const live = runner.run
   const liveSession = selected ? runner.liveSessions[selected] : undefined
   const continueLive = Boolean(liveSession)
-  const useLive = trackRun || Boolean(selected && live?.episode === selected)
+  const watchingRestoredRun = restoreDraft && draft && Boolean(live?.readOnly && !live.request.goal_id)
+  const useLive = trackRun || watchingRestoredRun || Boolean(selected && live?.episode === selected)
   const active = useLive ? live : undefined
   const composerEnabled = draft || continueLive || !selected
   const selectedEvent = route.query.get('event')
 
   useEffect(() => {
-    if (trackRun && live?.episode && live.phase !== 'processing') {
+    if ((trackRun || watchingRestoredRun) && live?.episode && !runInProgress(live.phase)) {
       navigate('conversations', { session: live.episode, turn: live.turn })
       setTrackRun(false)
     }
-  }, [trackRun, live?.episode, live?.phase, live?.turn])
+  }, [trackRun, watchingRestoredRun, live?.episode, live?.phase, live?.turn])
   useEffect(() => { setResponse(0) }, [turn])
   useEffect(() => {
     if (selectedEvent && detail.data) document.getElementById('event-' + selectedEvent)?.scrollIntoView({ block: 'nearest' })
@@ -83,7 +85,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   }
   return <>
     <PageHeading title="Conversations" description="Inspect a turn and trace the evidence supplied to APERTURE.">
-      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setTrackRun(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
+      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setTrackRun(false); setRestoreDraft(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
     </PageHeading>
     <div className="conversation-grid">
       <Panel title={<><History size={16} /> Session history</>} className="conversation-history">
@@ -112,11 +114,12 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
             </article>
           })}
           {!turn && !active && !session.loading && <State title={selected ? 'No recorded turns' : 'Start a conversation'}>{selected ? 'This episode has no inspectable user turns.' : 'Send a message to APERTURE through local inference.'}</State>}
-          {active?.phase === 'processing' && <div className="live-activity">
-            <article className="message message-user"><header><User size={16} /><strong>User message</strong></header><p>{active.request.message}</p></article>
-            <Badge tone="warning">{active.permission ? 'Awaiting permission' : 'Processing'}</Badge>
+          {active && runInProgress(active.phase) && <div className="live-activity">
+            {active.request.message && <article className="message message-user"><header><User size={16} /><strong>User message</strong></header><p>{active.request.message}</p></article>}
+            <Badge tone="warning">{active.phase === 'stopping' ? 'Stopping' : active.permission ? 'Awaiting permission' : 'Processing'}</Badge>
             {active.events.filter(event => ['tool_call', 'tool_result'].includes(event.type)).slice(-12).map(event => <div className="live-row" key={event.id}><Braces size={15} /> {label(event.type)} · {event.data.tool} {event.data.status && '· ' + label(event.data.status)}</div>)}
           </div>}
+          {active?.phase === 'stopped' && <State title="Conversation stopped">Finished tool results are available in the recorded session.</State>}
           {active?.phase === 'failed' && <State kind="error" title="Conversation run failed">{active.error}</State>}
           {active?.phase === 'completed' && active.answer && (!active.turn || !detail.data?.replies.length) && <article className="message message-aperture"><header><AudioWaveform size={16} /><strong>APERTURE response</strong></header><p>{active.answer}</p></article>}
         </div>

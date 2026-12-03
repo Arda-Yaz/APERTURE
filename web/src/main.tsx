@@ -35,13 +35,27 @@ function App() {
   const [sidebar, setSidebar] = useState(false)
   const [deciding, setDeciding] = useState(false)
   const [permissionError, setPermissionError] = useState('')
+  const [requestingStop, setRequestingStop] = useState(false)
+  const [stopFailure, setStopFailure] = useState<{ runId: string; message: string }>()
   const refresh = useCallback(() => setRevision(current => current + 1), [])
   const settings = useApi<SettingsData>('/settings', revision)
   const overview = useApi<OverviewData>('/overview', revision)
   const pending = overview.data?.health.proposals?.pending
   const runner = useRunner(refresh)
   const permission = runner.run?.permission
+  const stopError = stopFailure?.runId === runner.run?.run_id ? stopFailure?.message : undefined
+  const canStop = runner.run?.phase === 'processing' && !runner.run.readOnly
   const inference = settings.data?.inference.status
+  async function stop() {
+    if (!runner.run || requestingStop || deciding) return
+    const runId = runner.run.run_id
+    setRequestingStop(true)
+    setPermissionError('')
+    setStopFailure(undefined)
+    try { await runner.stop() }
+    catch (error) { setStopFailure({ runId, message: error instanceof Error ? error.message : 'The run could not be stopped.' }) }
+    finally { setRequestingStop(false) }
+  }
   async function decide(allow: boolean) {
     if (deciding) return
     setDeciding(true)
@@ -78,7 +92,9 @@ function App() {
       <header className="topbar">
         <div className="breadcrumbs"><Button size="icon" variant="quiet" className="mobile-menu" onClick={() => setSidebar(current => !current)} aria-label={sidebar ? 'Close navigation' : 'Open navigation'} aria-expanded={sidebar}>{sidebar ? <X size={19}/> : <Menu size={19}/>}</Button><span>Workspace</span><ChevronRight size={14} /><strong>{active.label}</strong></div>
         <div className="topbar-actions">
-          {runner.isBusy && <a className="running-link" href={runner.run?.request.goal_id ? href('goals', { id: runner.run.request.goal_id }) : href('conversations', { session: runner.run?.episode })}><span className="activity-dot" /> Run active</a>}
+          {runner.isBusy && <a className="running-link" href={runner.run?.request.goal_id ? href('goals', { id: runner.run.request.goal_id }) : href('conversations', { session: runner.run?.episode })}><span className="activity-dot" /> {runner.run?.phase === 'stopping' ? 'Stopping run' : 'Run active'}</a>}
+          {canStop && <Button onClick={() => void stop()} disabled={requestingStop || deciding}>Stop run</Button>}
+          {!permission && stopError && <p className="form-error" role="alert">{stopError}</p>}
           <div className="inference"><span className={'status-dot status-' + badgeTone(inference)} /><span>{settings.loading ? 'Checking inference' : inference ? 'Inference ' + label(inference).toLowerCase() : 'Inference unavailable'}</span>{settings.data?.inference.model && <code>{settings.data.inference.model}</code>}</div>
           <Button size="icon" variant="quiet" onClick={refresh} aria-label="Refresh workspace" title="Refresh workspace"><RefreshCw size={17} /></Button>
         </div>
@@ -88,8 +104,12 @@ function App() {
     {permission && <Dialog title="Tool permission required" description="Review the pending action before allowing this run to proceed.">
       <div className="permission-target"><ShieldAlert size={19}/><div><Badge tone="warning">{label(permission.tool)}</Badge><pre>{permission.target}</pre></div></div>
       {'preview' in permission && typeof permission.preview === 'string' && <pre aria-label="Workspace write preview" tabIndex={0} style={{ maxHeight: '40vh' }}>{permission.preview}</pre>}
-      {permissionError && <p className="form-error" role="alert">{permissionError}</p>}
-      <div className="dialog-actions"><Button onClick={() => void decide(false)} disabled={deciding}>Deny</Button><Button variant="primary" onClick={() => void decide(true)} disabled={deciding}>Allow this action</Button></div>
+      {(permissionError || stopError) && <p className="form-error" role="alert">{permissionError || stopError}</p>}
+      <div className="dialog-actions">
+        {canStop && <Button onClick={() => void stop()} disabled={requestingStop || deciding}>Stop run</Button>}
+        <Button onClick={() => void decide(false)} disabled={requestingStop || deciding}>Deny</Button>
+        <Button variant="primary" onClick={() => void decide(true)} disabled={requestingStop || deciding}>Allow this action</Button>
+      </div>
     </Dialog>}
   </div></MotionConfig>
 }

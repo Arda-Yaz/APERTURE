@@ -3,6 +3,7 @@ import hashlib
 
 from experience import record_assistant_message, record_event, start_turn
 from goals import MUTATING_TOOLS, action_key, get_store, goal_summary
+from run_cancellation import run_cancelled
 from task_controller import EvidenceBundle
 
 MAX_CYCLES = 3
@@ -47,6 +48,9 @@ class ExecutionSession:
 
     def check_dispatch(self):
         if self.stop_reason:
+            return False
+        if run_cancelled():
+            self.stop('run stopped by user')
             return False
         store = get_store()
         goal = store.get(self.goal_id)
@@ -142,6 +146,8 @@ def run_goal(messages, *, persistent_goal_id, cycles):
                  metadata={'goal_id': persistent_goal_id, 'cycles': session.cycle,
                            'tool_attempts': session.tool_attempts})
     notice = f"[GOAL] Stopped: {session.stop_reason}"
+    if run_cancelled():
+        return notice
     if session.final_answer:
         answer = session.final_answer + "\n\n" + notice
     else:
