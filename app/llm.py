@@ -92,6 +92,7 @@ RETRIEVAL_MODEL = resolve_inference_settings('retrieval').model
 MAX_STEPS = 8
 ACTION_STATUS_PREFIX = 'APERTURE_ACTION_STATUS:'
 CONVERSATION_PREFIX = 'APERTURE_CONVERSATION:'
+_TEXT_REPLY_NAMES = {prefix[:-1] for prefix in (ACTION_STATUS_PREFIX, CONVERSATION_PREFIX)}
 UNVERIFIED_ACTION = 'I could not verify the requested outcome. No matching tool result was recorded for this turn.'
 RUN_STOPPED = 'Run stopped by user.'
 
@@ -964,16 +965,29 @@ def chat(
         if run_cancelled():
             return stop_incomplete(RUN_STOPPED)
         reason = getattr(response, 'done_reason', None)
+        misplaced_prefix = require_cli_response and any(
+            call['function']['name'].removesuffix(':') in _TEXT_REPLY_NAMES
+            for call in reply.get('tool_calls') or ()
+        )
         incomplete = (reason in {'length', 'max_tokens'} or
                       (not reply.get('tool_calls') and not str(reply.get('content', '')).strip()))
-        if incomplete:
+        if incomplete or misplaced_prefix:
             if incomplete_retry_used:
-                return stop_incomplete('Actor stopped: empty or incomplete generation after one bounded retry.')
+                issue = 'text reply prefix used as a tool' if misplaced_prefix else 'empty or incomplete generation'
+                return stop_incomplete('Actor stopped: ' + issue + ' after one bounded retry.')
             incomplete_retry_used = True
-            working_messages.append({'role': 'system', 'content':
+            recovery = (
+                'The preceding generation put a reply prefix in a tool call and was discarded; '
+                'no tool calls from it were executed. Write the reply prefix in the assistant message text only. '
+                'When the current request asks for a reply or a draft, give the requested text. '
+                'Keep the relevant observations and uncertainty, and leave out unsupported specifics. '
+                'Use a supplied tool only when the request requires the operation. '
+                if misplaced_prefix else
                 'The preceding generation was empty or incomplete and was discarded; no tool calls '
                 'from it were executed. Produce a complete visible response or complete tool call. '
-                'Use recorded observations and do not replay successful actions.'})
+            )
+            working_messages.append({'role': 'system', 'content':
+                recovery + 'Use recorded observations and do not replay successful actions.'})
             if execution_session is not None and not execution_session.check():
                 return stop_incomplete('Actor stopped: ' + execution_session.stop_reason)
             # Recovery consumes the next existing actor step. It never extends

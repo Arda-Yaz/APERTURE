@@ -87,6 +87,25 @@ class ConversationEvaluationTests(unittest.TestCase):
             self.assertEqual(normal['options']['seed'], 17)
             self.assertEqual(normal['options']['num_predict'], 300)
 
+    def test_turn_delivery_comparison_changes_only_turn_scope(self):
+        modes = ['turn_baseline', 'turn_delivery']
+        cases = ['held_out_correction_followup', 'held_out_unsupported_measurement',
+                 'reasoned_position', 'held_out_project']
+        with TestTemporaryDirectory() as directory:
+            report = evaluation.evaluate(Path(directory) / 'delivery.json', modes=modes,
+                                         case_ids=cases, max_calls=8)
+        variants = report['turn_scope_variants']
+        self.assertEqual({row['case'] for row in report['results']}, set(cases))
+        for baseline, candidate in zip(report['results'][::2], report['results'][1::2], strict=True):
+            self.assertEqual(baseline['case'], candidate['case'])
+            before, after = baseline['request'], candidate['request']
+            system, *history = before['messages']
+            self.assertIn('APERTURE_CONVERSATION', system['content'])
+            self.assertEqual(after, {**before, 'messages': [
+                {**system, 'content': system['content'].replace(variants['turn_baseline'], variants['turn_delivery'])},
+                *history,
+            ]})
+
     def test_live_response_only_records_tool_call_never_dispatches(self):
         client = Mock()
         client.list.return_value.model_dump.return_value = {'models': [{'model': 'synthetic'}]}

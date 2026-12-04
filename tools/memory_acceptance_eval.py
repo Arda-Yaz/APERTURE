@@ -38,7 +38,28 @@ SEMANTIC_VERDICTS = {'faithful', 'unfaithful'}
 SEMANTIC_DIMENSIONS = ('condition', 'exception', 'negation', 'uncertainty', 'attribution')
 PROPOSAL_SEMANTIC_DIMENSIONS = ('scope', *SEMANTIC_DIMENSIONS)
 SEMANTIC_CHECKS = {'preserved', 'lost', 'not_applicable'}
-VALIDATOR_VARIANTS = ('production', 'state_comparison')
+VALIDATOR_VARIANTS = ('production', 'state_comparison', 'standing_evidence')
+STANDING_EVIDENCE = """USER DECISION BEFORE WRITING
+
+Use Arda's actual words to identify the durable proposition and its scope
+before comparing it with CURRENT_MEMORY_INDEX. Treat the extracted candidate
+as a lead. Discard any part that overstates frequency, commitment, or scope.
+An observed event can explain why a rule was not followed on one occasion
+without establishing a standing exception. A hypothetical alone establishes
+neither a change nor an exception.
+
+KEEP: If the user's standing practice or preference is already captured by
+the active record and the dialogue establishes no distinct durable fact,
+output "user_memory": null.
+ADD: If the dialogue establishes a distinct durable fact that can coexist
+with the active record, write only the new fact and use a null
+supersedes_memory_id. Retain its conditions and uncertainty.
+REPLACE: Use the exact supersedes_memory_id from CURRENT_MEMORY_INDEX only
+when the active record for the same owner has become inaccurate. State the
+change and preserve explicitly continuing uses, limits, and exceptions.
+
+
+"""
 STATE_COMPARISON = """
 Before writing user_memory, compare the durable state before and after Arda's
 observed words. If the same state is merely restated, leave the slot null.
@@ -395,6 +416,12 @@ def run_case(case: dict, directory: Path, *, model_call,
                 if validator_variant == 'state_comparison':
                     stack.enter_context(patch.object(reflection, 'VALIDATION_PROMPT',
                         reflection.VALIDATION_PROMPT + '\n\n' + STATE_COMPARISON))
+                elif validator_variant == 'standing_evidence':
+                    prompt = reflection.VALIDATION_PROMPT
+                    decision = prompt.index('USER DECISION BEFORE WRITING')
+                    boundary = prompt.index('Also reject USER candidates', decision)
+                    stack.enter_context(patch.object(reflection, 'VALIDATION_PROMPT',
+                        prompt[:decision] + STANDING_EVIDENCE + prompt[boundary:]))
                 analysis_started = time.perf_counter()
                 analysis = reflection.analyze_reflection_debug(
                     dialogue, existing, messages=case['messages'])
@@ -826,7 +853,8 @@ def main(argv=None) -> int:
     parser.add_argument('--fixture', default=FIXTURE, type=Path)
     parser.add_argument('--decision-condition', choices=DECISION_CONDITIONS,
                         default='leave_pending')
-    parser.add_argument('--validator-variant', choices=VALIDATOR_VARIANTS, default='production')
+    parser.add_argument('--validator-variant', choices=VALIDATOR_VARIANTS, default='production',
+                        help='Use production or an evaluation-only validator prompt.')
     parser.add_argument('--score-report', type=Path)
     parser.add_argument('--semantic-review', type=Path)
     parser.add_argument('--split', choices=('all', 'dev', 'holdout'), default='all')

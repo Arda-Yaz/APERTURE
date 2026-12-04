@@ -118,6 +118,29 @@ class ChatActionGroundingTests(unittest.TestCase):
         self.read.assert_not_called()
         judge.assert_called_once()
 
+    def test_text_reply_prefix_sent_as_tool_gets_one_retry_without_dispatch(self):
+        bogus = (llm.CONVERSATION_PREFIX.removesuffix(':'), {'content': 'Unsupported proposal'})
+        answer = 'Arda found search faster, and no duration was measured.'
+        answers, events, judge = self.run_cli(
+            ['Write one sentence about my unmeasured impression.'],
+            [reply(calls=[bogus, self.read_call]), reply(f'{llm.CONVERSATION_PREFIX} {answer}')], [],
+        )
+        self.assertEqual(answers, [answer])
+        judge.assert_not_called()
+        self.read.assert_not_called()
+        self.assertFalse(any(event['event_type'] in {'tool_call', 'tool_result'} for event in events))
+
+    def test_repeated_reply_prefix_as_tool_stops_without_confirming_an_action(self):
+        bogus = (llm.ACTION_STATUS_PREFIX.removesuffix(':'), {'result_event_id': 'unverified'})
+        answers, events, judge = self.run_cli(
+            ['Read fixture.txt'], [reply(calls=[bogus]), reply(calls=[bogus, self.read_call])], [],
+        )
+        self.assertEqual(answers, [])
+        stopped = [event for event in events if event['event_type'] == 'turn_stopped']
+        self.assertIn('text reply prefix used as a tool after one bounded retry', stopped[0]['content'])
+        judge.assert_not_called()
+        self.read.assert_not_called()
+
     def test_past_uncertainty_can_pass_but_a_hedged_outcome_still_needs_evidence(self):
         goal = 'Did yesterday’s read of fixture.txt succeed?'
         for candidate, classification, expected in (

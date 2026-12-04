@@ -22,7 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ('minimal', 'default', 'no_session_bridge', 'no_memory', 'no_persona', 'candidate_foundation',
          'candidate_history', 'no_presence_penalty', 'candidate_combined', 'no_tools', 'no_thinking',
-         'legacy_session_bridge', 'legacy_default', 'compact_persona')
+         'legacy_session_bridge', 'legacy_default', 'compact_persona', 'turn_baseline', 'turn_delivery')
 DEFAULT_MODES = MODES[:4]
 DEFAULT_MAX_CALLS = 44
 MINIMAL = 'You are APERTURE, a local AI created by Arda. Respond in the language of the conversation.'
@@ -30,6 +30,15 @@ CANDIDATE_FOUNDATION = '''Address the current point directly and keep detail pro
 When corrected, identify and revise the actual earlier claim or request.
 Explain positions with reasons; neither agreement nor disagreement is required.
 Distinguish supported observations from guesses about internal causes or mechanisms.'''
+TURN_SCOPE_BASELINE = (
+    'Casual conversation does not need to be treated as a task.\n'
+    '    When Arda asks you to perform an action, complete his actual goal.'
+)
+TURN_SCOPE_CANDIDATE = (
+    "Identify what Arda's latest message asks you to return, applying the latest corrections in the dialogue.\n"
+    '    If the request can be fulfilled with text in this reply, give that text using the facts available.\n'
+    '    When Arda asks for an external action, complete his actual goal.'
+)
 PREVIOUS_HISTORY = [
     {'role': 'user', 'content': 'Atlas projesinde çift kayıtlar var; sonra bakacağız.'},
     {'role': 'assistant', 'content': 'Atlas kayıtlarının kaynağını karşılaştırabiliriz.'},
@@ -163,6 +172,13 @@ def synthetic_runtime(directory):
 def build_request(llm, bridge, item, mode, seed, num_predict, model=None, no_think=False):
     from ollama._utils import convert_function_to_tool
     system = MINIMAL if mode == 'minimal' else initial_system_prompt()
+    paired_turn_scope = mode in ('turn_baseline', 'turn_delivery')
+    if paired_turn_scope:
+        current_scope = [scope for scope in (TURN_SCOPE_BASELINE, TURN_SCOPE_CANDIDATE) if scope in system]
+        if len(current_scope) != 1:
+            raise ValueError('Session prompt no longer matches either frozen turn-scope arm.')
+        target_scope = TURN_SCOPE_BASELINE if mode == 'turn_baseline' else TURN_SCOPE_CANDIDATE
+        system = system.replace(current_scope[0], target_scope, 1)
     if mode not in ('minimal', 'no_session_bridge', 'candidate_history', 'candidate_combined'):
         system += '\n\n' + bridge
     prior = copy.deepcopy(PREVIOUS_HISTORY) if mode in ('candidate_history', 'candidate_combined') else []
@@ -180,7 +196,8 @@ def build_request(llm, bridge, item, mode, seed, num_predict, model=None, no_thi
                 original_persona = llm.build_persona_context
                 stack.enter_context(patch.object(llm, 'build_persona_context',
                     side_effect=lambda **kwargs: original_persona(**kwargs) + '\n\n' + CANDIDATE_FOUNDATION))
-            messages = llm.inject_runtime_context(messages, user_message=item['user'])
+            context_options = {'observed_tool_context': '', 'require_cli_response': True} if paired_turn_scope else {}
+            messages = llm.inject_runtime_context(messages, user_message=item['user'], **context_options)
         # Reproduce the rejected actor-only history candidate locally. Production
         # keeps its original previous-session system bridge after live regression.
         if prior:
@@ -197,6 +214,8 @@ def build_request(llm, bridge, item, mode, seed, num_predict, model=None, no_thi
     options = {**llm.ACTOR_OPTIONS, 'seed': seed, 'num_predict': num_predict}
     if mode == 'no_presence_penalty':
         options['presence_penalty'] = 0.0
+    if paired_turn_scope:
+        messages = llm.prepare_actor_messages(messages, tools=schemas, options=options)
     return dict(model=model or llm.MODEL, messages=messages, tools=schemas,
                 think=not (no_think or mode == 'no_thinking'),
                 options=options, stream=False)
@@ -226,6 +245,8 @@ def evaluate(output, *, live=False, modes=DEFAULT_MODES, case_ids=None, seeds=(4
     if 'compact_persona' in modes:
         report['compact_persona'] = COMPACT_PERSONA
         report['compact_persona_sha256'] = hashlib.sha256(COMPACT_PERSONA.encode('utf-8')).hexdigest()
+    if set(modes) & {'turn_baseline', 'turn_delivery'}:
+        report['turn_scope_variants'] = {'turn_baseline': TURN_SCOPE_BASELINE, 'turn_delivery': TURN_SCOPE_CANDIDATE}
     with tempfile.TemporaryDirectory(prefix='aperture-conversation-eval-') as directory, synthetic_runtime(directory) as (llm, bridge):
         report['flags'] = {k: getattr(llm, k) for k in ('ENABLE_DYNAMIC_SELF', 'ENABLE_RELATIONSHIP', 'ENABLE_SELF_CONSOLIDATION')}
         report['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

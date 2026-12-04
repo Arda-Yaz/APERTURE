@@ -100,3 +100,39 @@ that active record. Reflection leaves the record and its provenance intact.
 An explicit save reports the existing record. The observation cannot serve as
 proof of a new write in a goal assessment. The approval path still checks for
 a matching active record if it appears after the proposal was queued.
+
+### Validator comparison
+
+Both warmed arms completed the four frozen follow-up holdout cases in
+eight calls each on the same model, fixture, and source. The
+`standing_evidence` variant increased unwanted proposals from 1/2 to 2/2.
+Both arms preserved the public board's emergency role. The variant
+incorrectly used the saltwater rinse rule to replace a continuing weekend
+tripod practice. Correct outcomes after the fixture's decisions fell from
+4/4 to 3/4, with zero provenance failures in either arm. The variant remains
+available through the evaluator. The local reports are
+`.reliability-tmp/warm-proposal-target-production-20261204.json` and
+`.reliability-tmp/warm-proposal-target-standing_evidence-20261204.json`.
+
+### Turkish reply recovery
+
+The paired `turn_baseline` and `turn_delivery` modes compare a change to the
+session instructions with the same reply protocol, conversation and tools.
+Both warmed arms attributed the meeting tasks correctly and added unrequested
+details. Neither arm gave a visible sentence on the measurement case in its
+first response. The baseline emitted `APERTURE_CONVERSATION` as a tool call.
+The delivery variant attempted a memory proposal. The controlled first-response
+experiment ran no tools, and its mixed results did not support changing the
+general session instructions. Its local report is
+`.reliability-tmp/turn-delivery-warm-20261204.json`.
+
+The actor now treats a reply prefix in a tool call as a malformed generation
+and uses the existing single retry before any tool from that generation can
+dispatch. The retry explicitly asks the actor to supply the requested text
+and preserve uncertainty. In three replays with different seeds, the normal
+actor loop accepted the local model's retry as a visible Turkish reply. All
+three acknowledged the absence of a measurement, and none dispatched tools
+or asserted a measured improvement. One generalized the impression from the
+speaker to users. The meeting example still shows a broader issue with
+unrequested detail. The local reports are
+`.reliability-tmp/turn-protocol-replay-20261204-grounded-{42,7,101}.json`.

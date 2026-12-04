@@ -69,20 +69,28 @@ def fake_model(decision):
 
 
 class MemoryAcceptanceEvaluationTests(unittest.TestCase):
-    def test_state_comparison_changes_only_the_validation_request(self):
+    def test_validator_variants_change_only_the_validation_request(self):
         original = reflection.VALIDATION_PROMPT
-        model, calls = fake_model('create')
-        with TestTemporaryDirectory() as directory:
-            report = evaluator.run_case(sample_case('create'), Path(directory),
-                                        model_call=model, validator_variant='state_comparison',
-                                        budget={'calls': 0, 'max_calls': 2,
-                                                'started': time.perf_counter(), 'max_seconds': 30})
-        self.assertIsNone(report['error'])
-        self.assertEqual(len(calls), 2)
-        self.assertNotIn(evaluator.STATE_COMPARISON, calls[0]['messages'][0]['content'])
-        self.assertEqual(calls[1]['messages'][0]['content'],
-                         original + '\n\n' + evaluator.STATE_COMPARISON)
-        self.assertEqual(reflection.VALIDATION_PROMPT, original)
+        for variant in evaluator.VALIDATOR_VARIANTS:
+            with self.subTest(variant=variant), TestTemporaryDirectory() as directory:
+                model, calls = fake_model('create')
+                report = evaluator.run_case(sample_case('create'), Path(directory),
+                                            model_call=model, validator_variant=variant,
+                                            budget={'calls': 0, 'max_calls': 2,
+                                                    'started': time.perf_counter(), 'max_seconds': 30})
+                self.assertIsNone(report['error'])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0]['messages'][0]['content'], reflection.USER_EXTRACTION_PROMPT)
+                validator = calls[1]['messages'][0]['content']
+                if variant == 'standing_evidence':
+                    opening = original[:original.index('USER DECISION BEFORE WRITING')]
+                    remainder = original[original.index('Also reject USER candidates'):]
+                    self.assertEqual(validator, opening + evaluator.STANDING_EVIDENCE + remainder)
+                elif variant == 'state_comparison':
+                    self.assertEqual(validator, original + '\n\n' + evaluator.STATE_COMPARISON)
+                else:
+                    self.assertEqual(validator, original)
+                self.assertEqual(reflection.VALIDATION_PROMPT, original)
 
     def test_fixture_and_dry_run_select_dev_without_importing_app(self):
         fixture = evaluator.load_fixture()
