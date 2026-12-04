@@ -22,7 +22,7 @@ DB_PATH = DATA_DIR / "aperture_memory.db"
 _RETRIEVAL_CANDIDATE_LIMIT = 96
 _RETRIEVAL_CANDIDATE_BYTES = 20_000
 _RETRIEVAL_OLDER_PER_OWNER = 2
-_RETRIEVAL_DISTINCTIVE_PER_OWNER = 1
+_RETRIEVAL_DISTINCTIVE_PER_OWNER = 2
 
 VALID_CATEGORIES = {
     "profile",
@@ -42,6 +42,12 @@ VALID_SUBJECTS = {
     "project",
     "world",
 }
+
+
+class AlreadyCurrentUserMemory(ValueError):
+    def __init__(self, memory_id: str):
+        self.memory_id = memory_id
+        super().__init__("An equivalent current user memory already exists.")
 
 
 def _now() -> str:
@@ -758,7 +764,7 @@ class MemoryStore:
                 or len(set(evidence_event_ids)) != len(evidence_event_ids)):
             raise ValueError("Pending user memory requires distinct user-event IDs.")
 
-        (content, category, importance, _, event_ids, _) = _prepare_memory_values(
+        (content, category, importance, _, event_ids, normalized) = _prepare_memory_values(
             content=content, category=category, importance=importance,
             subject="user", evidence_event_ids=evidence_event_ids)
         episode_id = get_current_episode_id(create_if_missing=False)
@@ -791,6 +797,12 @@ class MemoryStore:
                     raise ValueError("Pending supersession target is not a current user memory.")
                 target_content = target["content"]
                 target_updated_at = target["updated_at"]
+            current = connection.execute(
+                "SELECT id FROM memories WHERE subject = 'user' AND active = 1 AND normalized_content = ?",
+                (normalized,),
+            ).fetchone()
+            if current is not None and current["id"] != supersedes_memory_id:
+                raise AlreadyCurrentUserMemory(current["id"])
             encoded_ids = json.dumps(event_ids, ensure_ascii=False)
             duplicate = connection.execute("""
                 SELECT id FROM pending_user_memories
@@ -2050,6 +2062,8 @@ def save_memory_from_user_event(
             f"decide with /memory approve {result['id']} "
             f"or /memory reject {result['id']})"
         )
+    except AlreadyCurrentUserMemory as current:
+        return f"MEMORY_CURRENT: Memory {current.memory_id} was already active when checked. No new proposal was created."
     except Exception as error:
         return f"MEMORY_ERROR: {type(error).__name__}: {error}"
 

@@ -75,6 +75,8 @@ class ExecutionSession:
         return True
 
     def observe(self, tool_name, arguments, result, status, *, call_event=None, result_event=None):
+        if status == 'unchanged':
+            return
         if status != 'ok':
             self.stop({'permission_denied': 'permission denied', 'blocked': 'action blocked; reconciliation may be required', 'conflict': 'workspace conflict; no effects', 'rejected': 'workspace write rejected; no effects'}
                       .get(status, 'tool error; mutation effects may require reconciliation'))

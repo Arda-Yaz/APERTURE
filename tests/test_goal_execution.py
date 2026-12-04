@@ -182,6 +182,23 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn('task assessment invalid', result)
         self.assertNotIn('Cycle done', result)
 
+    def test_duplicate_memory_is_not_evidence_of_a_new_write(self):
+        content = 'Arda prefers morning tea.'
+        memory._get_store().remember(content, subject='user')
+
+        def assess(goal, answer, evidence, **_):
+            self.assertEqual(len(evidence.supplied_refs), 1)
+            self.assertEqual(evidence.eligible_refs, set())
+            return Assessment('satisfied', 'Claiming a new write.', tuple(evidence.supplied_refs))
+
+        self.judge.side_effect = assess
+        calls = [response(calls=[('save_memory', {'content': content})]), response('Created a new memory.')]
+        result, _, _ = self.run_session(1, calls)
+        self.assertIn('could not verify completion', result)
+        self.assertNotIn('Created a new memory.', result)
+        self.assertIn('memory was already active at this step', result)
+        self.assertEqual(self.store.actions(self.goal_id)[0]['status'], 'unchanged')
+
     def test_stop_while_actor_is_running_discards_its_tool_requests(self):
         stopped = Event()
         self.addCleanup(cancel_check.reset, cancel_check.set(stopped.is_set))

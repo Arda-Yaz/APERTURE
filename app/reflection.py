@@ -8,6 +8,7 @@ from inference import InferenceError, role_chat
 ollama_chat = role_chat('reflection')
 
 from memory import (
+    AlreadyCurrentUserMemory,
     build_memory_validation_context,
     save_reflection_memory,
     _get_store as get_memory_store,
@@ -1529,19 +1530,23 @@ def maybe_reflect(
         ):
 
             if REQUIRE_REFLECTION_USER_MEMORY_APPROVAL or user_memory["needs_confirmation"]:
-                proposal = get_memory_store().create_pending_user_memory(
-                    content=content,
-                    category=category,
-                    importance=importance,
-                    evidence_event_ids=user_evidence_event_ids,
-                    supersedes_memory_id=user_memory.get("supersedes_memory_id"),
-                )
-                results.append(
-                    f"MEMORY_PENDING: id={proposal['id']} | {content} "
-                    f"(review with /memory show {proposal['id']}; "
-                    f"decide with /memory approve {proposal['id']} "
-                    f"or /memory reject {proposal['id']})"
-                )
+                try:
+                    proposal = get_memory_store().create_pending_user_memory(
+                        content=content,
+                        category=category,
+                        importance=importance,
+                        evidence_event_ids=user_evidence_event_ids,
+                        supersedes_memory_id=user_memory.get("supersedes_memory_id"),
+                    )
+                except AlreadyCurrentUserMemory:
+                    pass
+                else:
+                    results.append(
+                        f"MEMORY_PENDING: id={proposal['id']} | {content} "
+                        f"(review with /memory show {proposal['id']}; "
+                        f"decide with /memory approve {proposal['id']} "
+                        f"or /memory reject {proposal['id']})"
+                    )
             else:
                 memory_record = save_reflection_memory(
                     subject="user",

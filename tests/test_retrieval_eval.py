@@ -30,7 +30,7 @@ class RetrievalEvaluationTests(unittest.TestCase):
 
         self.assertEqual(report['model_calls'], 0)
         self.assertEqual(report['history_older_per_owner'], 2)
-        self.assertEqual(report['history_distinctive_per_owner'], 1)
+        self.assertEqual(report['history_distinctive_per_owner'], 2)
         self.assertIsNone(report['model'])
         self.assertEqual(report['actor_selector_mode'], 'gold_id_mock')
         self.assertEqual(report['guard_violations'], [])
@@ -96,7 +96,8 @@ class RetrievalEvaluationTests(unittest.TestCase):
         self.assertEqual(pressure['old_zero_overlap_coverage'], retrieval_eval.rate(2, 2))
         self.assertEqual(pressure['strong_current_recall_at_5'], retrieval_eval.rate(1, 1))
         depth = report['groups']['depth']['actor_selector']['metrics']
-        self.assertEqual(depth['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
+        self.assertEqual(depth['old_zero_overlap_coverage'], retrieval_eval.rate(2, 2))
+        self.assertEqual(depth['recall_at_5'], retrieval_eval.rate(4, 4))
         self.assertEqual(depth['strong_current_recall_at_5'], retrieval_eval.rate(2, 2))
         followup = report['groups']['depth_followup']['actor_selector']
         self.assertEqual(followup['metrics']['completed_measurements'], 6)
@@ -174,6 +175,7 @@ class RetrievalEvaluationTests(unittest.TestCase):
         self.assertEqual(metrics['old_zero_overlap_coverage'], retrieval_eval.rate(1, 2))
         self.assertEqual(metrics['strong_current_recall_at_5'], retrieval_eval.rate(2, 2))
         self.assertEqual(metrics['selector_cost']['max_candidates'], 96)
+
         self.assertLessEqual(metrics['selector_cost']['max_candidate_bytes'], 20_000)
         self.assertEqual(report['model_calls'], 0)
         self.assertEqual(report['guard_violations'], [])

@@ -75,3 +75,28 @@ evaluator, which hands the model a fixed history and records its first response.
 ```powershell
 .\.venv\Scripts\python.exe -B tools\conversation_eval.py --live --modes default --cases held_out_correction_followup held_out_unsupported_measurement --max-calls 2 --timeout 20 --output .reliability-tmp/conversation-followup.json
 ```
+
+## 4 December 2026 follow-up
+
+The production history reserve now admits up to two distinctive older records
+per owner. Across all 76 offline cases, this moved depth coverage from 3/4 to
+4/4. The other five groups kept identical ordered candidate IDs. With local
+`qwen3.5:4b`, the paired depth runs selected 3/4 and 4/4 answerable targets,
+respectively. The previously missed D02 was the only changed delivered
+selection. Both arms returned zero results on all four unanswered queries,
+completed eight calls without timeouts, and supplied at most 96 candidates
+and 15,613 serialized candidate bytes per request.
+
+```powershell
+foreach ($slots in 1, 2) {
+    .\.venv\Scripts\python.exe -B tools\retrieval_eval.py --group all --history-distinctive-per-owner $slots --output ".reliability-tmp/depth-closure-offline-$slots.json"
+    .\.venv\Scripts\python.exe -B tools\retrieval_eval.py --live --group depth --model qwen3.5:4b --timeout-seconds 15 --history-distinctive-per-owner $slots --output ".reliability-tmp/depth-closure-live-$slots.json"
+}
+```
+
+New proposals that match an active user memory after the store's existing
+normalization are suppressed if their requested approval would conflict with
+that active record. Reflection leaves the record and its provenance intact.
+An explicit save reports the existing record. The observation cannot serve as
+proof of a new write in a goal assessment. The approval path still checks for
+a matching active record if it appears after the proposal was queued.

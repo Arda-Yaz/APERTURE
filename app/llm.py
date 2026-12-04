@@ -670,12 +670,15 @@ def finalize_answer(messages, answer: str, *, turn_id: str,
             execution_session.stop(RUN_STOPPED)
         record_turn_stopped(turn_id, reason=RUN_STOPPED)
         return RUN_STOPPED
-    pending = [str(event['content']) for event in get_turn_events(turn_id)
-               if event.get('event_type') == 'tool_result'
-               and event.get('metadata', {}).get('tool_name') == 'save_memory'
-               and str(event.get('content', '')).startswith('MEMORY_PENDING:')]
+    tool_results = [event for event in get_turn_events(turn_id) if event.get('event_type') == 'tool_result']
+    memory_results = [str(event['content']) for event in tool_results
+                      if event.get('metadata', {}).get('tool_name') == 'save_memory']
+    pending = [result for result in memory_results if result.startswith('MEMORY_PENDING:')]
+    current = [result for result in memory_results if result.startswith('MEMORY_CURRENT:')]
     if pending:
         answer = 'A user memory proposal is pending review. ' + pending[-1]
+    elif current and len(current) == len(tool_results):
+        answer = current[-1].removeprefix('MEMORY_CURRENT: ')
     if tool_observations:
         answer = '\n\n'.join(part for part in (answer, tool_observations) if part)
     # The completed answer remains original evidence, independent of cognition.
@@ -735,6 +738,8 @@ def _format_action_observation(observation):
     }.get(status_value, 'outcome unavailable')
     if tool == 'save_memory' and excerpt.startswith('MEMORY_PENDING:'):
         status = 'memory proposal pending review'
+    elif tool == 'save_memory' and excerpt.startswith('MEMORY_CURRENT:'):
+        status = 'memory was already active at this step'
     arguments = observation.get('arguments', {})
     subject = arguments.get('path') or arguments.get('memory_id')
     target = f' {json.dumps(subject, ensure_ascii=False)}' if isinstance(subject, str) else ''
@@ -773,12 +778,15 @@ def _grounded_action_answer(answer, assessment, evidence):
 
 def _current_tool_observations(evidence):
     observations = [_format_action_observation(entry['evidence']) for entry in evidence.entries
-                    if entry['category'] in {'successful_observations', 'failed_attempts'}]
+                    if entry['category'] in {'successful_observations', 'failed_attempts'}
+                    or entry['evidence']['status'] == 'unchanged']
     return 'Current turn tool observations:\n' + '\n'.join(observations) if observations else ''
 
 
 def _tool_result_status(result, tool_name=None) -> str:
     text = str(result)
+    if tool_name == 'save_memory' and text.startswith('MEMORY_CURRENT:'):
+        return 'unchanged'
     if tool_name == 'forget_memory' and text.startswith('MEMORY_NOT_FOUND:'):
         return 'not_found'
     if tool_name in {'snapshot_text', 'create_text', 'update_text'}:

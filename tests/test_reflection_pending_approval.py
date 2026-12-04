@@ -137,6 +137,23 @@ class ReflectionPendingApprovalTests(unittest.TestCase):
                     incorrect_activations += not faithful and active
                 self.assertEqual((incorrect_activations, faithful_retained, review_requests), expected)
 
+    def test_reflection_skips_an_unchanged_active_user_memory(self):
+        content = "Arda prefers quiet mornings."
+        prior = self.memories.remember(content, subject="user", category="preference")
+        before = self.memories.get_by_id(prior["id"])
+        messages = [{"role": "user", "content": "As before, I prefer quiet mornings."},
+                    {"role": "assistant", "content": "Understood."}]
+        turn_id = experience.start_turn(messages[0]["content"])
+        final = {"user_memory": {"content": content, "category": "preference", "importance": 3,
+                                 "needs_confirmation": True}, "self_memory": None}
+        with patch.object(reflection, "REFLECTION_INTERVAL", 1), \
+                patch.object(reflection, "analyze_reflection_debug", return_value={"final": final}):
+            result = reflection.maybe_reflect(messages, used_action_tool=False,
+                                             memory_operation_used=False, turn_id=turn_id)
+        self.assertIsNone(result)
+        self.assertEqual(self.memories.list_pending_user_memories(), [])
+        self.assertEqual(self.memories.get_by_id(prior["id"]), before)
+
     def test_invalid_confirmation_flag_is_not_automatic_approval(self):
         message = "I prefer quiet mornings for long projects."
         turn_id = experience.start_turn(message)

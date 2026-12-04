@@ -159,6 +159,21 @@ class PendingMemoryDecisionTests(unittest.TestCase):
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(len(self.memories.list_pending_user_memories()), 1)
 
+    def test_unapprovable_duplicate_is_not_queued_but_same_target_can_be_reviewed(self):
+        current = self.memories.remember("The user prefers morning tea.", subject="user")
+        other = self.memories.remember("The user prefers evening walks.", subject="user")
+        event = self.user_event()
+        values = dict(content="the  user prefers morning tea.", category="preference",
+                      importance=4, evidence_event_ids=[event["id"]])
+        for target in (None, other["id"]):
+            with self.subTest(target=target), self.assertRaises(memory.AlreadyCurrentUserMemory) as raised:
+                self.memories.create_pending_user_memory(**values, supersedes_memory_id=target)
+            self.assertEqual(raised.exception.memory_id, current["id"])
+        self.assertEqual(self.memories.list_pending_user_memories(), [])
+        approved_candidate = self.memories.create_pending_user_memory(**values, supersedes_memory_id=current["id"])
+        self.assertEqual(approved_candidate["supersedes_memory_id"], current["id"])
+        self.assertEqual(self.memories.get_by_id(current["id"])["evidence_event_ids"], [])
+
     def test_pending_decision_requires_observed_command_event(self):
         proposal, _ = self.proposal()
         for action in (self.memories.approve_pending_user_memory,

@@ -151,7 +151,7 @@ class EvidenceBundle:
             return
         status = result.get('metadata', {}).get('status')
         category = ('reports_and_plans' if tool == 'checkpoint_goal' else
-                    'non_supporting_context' if tool in EXCLUDED_TOOLS else
+                    'non_supporting_context' if tool in EXCLUDED_TOOLS or status == 'unchanged' else
                     'successful_observations' if status == 'ok' else 'failed_attempts')
         entry = {'category': category, 'evidence': json.loads(evidence_context(call, result, max_chars=10000))}
         self.entries.append(entry)

@@ -14,6 +14,7 @@ install_guards()
 import experience  # noqa: E402
 import llm  # noqa: E402
 import memory  # noqa: E402
+from task_controller import Assessment  # noqa: E402
 
 
 def response(content="", calls=()):
@@ -123,6 +124,59 @@ class ActorMemorySourceTests(unittest.TestCase):
         self.assertIn("/memory approve", answer)
         self.assertNotIn("Saved.", answer)
         self.assertEqual(self.memories.recent_records(), [])
+
+    def test_current_exact_memory_is_not_reported_as_new_or_pending(self):
+        content = "The user prefers tea."
+        prior = self.memories.remember(content, subject="user")
+        messages = [{"role": "user", "content": "Remember that I prefer tea."}]
+        with patch.object(llm, "_select_memory_ids", return_value=[]), \
+                patch.object(llm, "ollama_chat", side_effect=[
+                    response(calls=[("save_memory", {"content": content})]),
+                    response("The new proposal is pending.")]), \
+                patch.object(llm, "maybe_reflect", return_value=None):
+            answer = llm.chat(messages)
+        self.assertIn("was already active when checked", answer)
+        self.assertIn(prior["id"], answer)
+        self.assertNotIn("proposal is pending", answer)
+        self.assertEqual(self.memories.list_pending_user_memories(), [])
+        self.assertEqual(self.memories.get_by_id(prior["id"])["evidence_event_ids"], [])
+
+    def test_current_memory_does_not_replace_a_verified_read_reply(self):
+        content = "The user prefers tea."
+        self.memories.remember(content, subject="user")
+        calls = [("save_memory", {"content": content}), ("read_file", {"path": "note.txt"})]
+
+        def assess(goal, answer, evidence, **_):
+            refs = evidence.eligible_refs
+            self.assertEqual(len(refs), 1)
+            self.assertEqual(len(evidence.supplied_refs), 2)
+            return Assessment("satisfied", "Verified file read.", tuple(refs))
+
+        with patch.object(llm, "_select_memory_ids", return_value=[]), \
+                patch.object(llm, "ollama_chat", side_effect=[response(calls=calls), response("The note says blue.")]), \
+                patch.object(llm, "assess_task", side_effect=assess), \
+                patch.object(llm, "check_permission", return_value=True), \
+                patch.dict(llm.TOOL_MAP, {"read_file": lambda path: "blue"}), \
+                patch.object(llm, "maybe_reflect", return_value=None):
+            answer = llm.chat([{"role": "user", "content": "Ensure my tea preference is noted and read the note."}])
+        self.assertIn("The note says blue.", answer)
+        self.assertIn("memory was already active at this step", answer)
+
+    def test_later_forget_can_change_status_after_a_duplicate_check(self):
+        content = "The user prefers tea."
+        prior = self.memories.remember(content, subject="user")
+        calls = [("save_memory", {"content": content}), ("forget_memory", {"memory_id": prior["id"]})]
+
+        with patch.object(llm, "_select_memory_ids", return_value=[]), \
+                patch.object(llm, "ollama_chat", side_effect=[response(calls=calls), response("The memory is active.")]), \
+                patch.object(llm, "check_permission", return_value=True), \
+                patch.object(llm, "maybe_reflect", return_value=None):
+            answer = llm.chat([{"role": "user", "content": "Check the tea memory, then forget it."}],
+                              require_cli_response=True)
+        self.assertIn("memory was already active at this step", answer)
+        self.assertIn("forget_memory", answer)
+        self.assertNotIn("The memory is active.", answer)
+        self.assertFalse(self.memories.get_by_id(prior["id"])["active"])
 
 
 if __name__ == "__main__":
