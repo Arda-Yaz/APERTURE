@@ -190,6 +190,19 @@ class GoalTests(unittest.TestCase):
         self.assertIn('Unverified model progress: Everything done', self.store.summary(goal_id))
         self.assertFalse((self.root / 'first.txt').exists())
 
+    def test_stale_active_status_cannot_checkpoint_a_paused_goal(self):
+        goal_id = self.start()
+        self.store.checkpoint(goal_id, 'Progress before pause', 'Inspect result')
+        stale_goal = self.store.get(goal_id)
+        goals.GoalStore(self.path).transition(goal_id, 'paused')
+        with patch.object(self.store, 'require_active', return_value=stale_goal):
+            with self.assertRaisesRegex(ValueError, 'active goal'):
+                self.store.checkpoint(goal_id, 'Stale progress', 'Continue')
+        goal = self.store.get(goal_id)
+        self.assertEqual(goal['status'], 'paused')
+        self.assertEqual(goal['progress'], 'Progress before pause')
+        self.assertEqual(goal['next_action'], 'Inspect result')
+
     def test_store_failure_before_dispatch_prevents_effects(self):
         goal_id = self.start()
         with patch.object(self.store, 'begin_action', side_effect=RuntimeError('disk full')):

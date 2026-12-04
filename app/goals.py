@@ -115,12 +115,15 @@ class GoalStore:
         return self.get(goal_id)
 
     def checkpoint(self, goal_id, progress, next_action):
-        self.require_active(goal_id)
         if not isinstance(progress, str) or not isinstance(next_action, str):
             raise ValueError("Checkpoint fields must be strings.")
         with self._connect() as db:
-            db.execute("UPDATE goals SET progress=?,next_action=?,updated_at=? WHERE id=?",
-                       (progress[:4000], next_action[:4000], _now(), goal_id))
+            updated = db.execute("""
+                UPDATE goals SET progress=?,next_action=?,updated_at=?
+                WHERE id=? AND status='active'
+            """, (progress[:4000], next_action[:4000], _now(), goal_id))
+            if updated.rowcount != 1:
+                raise ValueError("Only an active goal can be checkpointed.")
 
     def actions(self, goal_id):
         with self._connect() as db:
