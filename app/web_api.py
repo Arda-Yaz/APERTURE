@@ -381,10 +381,11 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
         return page(data().session_rows(), limit, offset)
 
     @application.get("/api/episodes/{episode_id}", response_model=EpisodeDetail)
-    def episode(episode_id: Identifier, limit: Limit = 100, offset: Offset = 0):
+    def episode(episode_id: Identifier, limit: Limit = 100, offset: Offset = 0,
+                event_class: Literal["", "observed", "derived", "system"] = ""):
         workspace = data()
         row = _found(_item(workspace.session_rows(), episode_id), "Episode")
-        events, total = workspace.episode_events(episode_id, limit, offset)
+        events, total = workspace.episode_events(episode_id, limit, offset, event_class)
         return {"episode": row, "events": events, "total": total}
 
     @application.get("/api/events/{event_id}", response_model=Event)

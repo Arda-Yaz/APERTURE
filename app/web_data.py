@@ -313,16 +313,22 @@ class WorkspaceData(PanelData):
 
         return self.experience_db.read(read, None)
 
-    def episode_events(self, episode_id, limit, offset):
-        if self.sessions is None:
+    def episode_events(self, episode_id, limit, offset, event_class=""):
+        if self.sessions is None or (event_class and "event_class" not in self.event_columns):
             return [], 0
 
+        where = "episode_id = ?"
+        parameters = (episode_id,)
+        if event_class:
+            where += " AND event_class = ?"
+            parameters += (event_class,)
+
         def read(db):
-            count = db.execute("SELECT COUNT(*) FROM events WHERE episode_id = ?", (episode_id,)).fetchone()[0]
+            count = db.execute(f"SELECT COUNT(*) FROM events WHERE {where}", parameters).fetchone()[0]
             fields = _projection(self.event_columns, EVENT_FIELDS)
             order = "seq" if "seq" in self.event_columns else "created_at, id"
-            events = db.execute(f"SELECT {fields} FROM events WHERE episode_id = ? "
-                                f"ORDER BY {order} LIMIT ? OFFSET ?", (episode_id, limit, offset))
+            events = db.execute(f"SELECT {fields} FROM events WHERE {where} "
+                                f"ORDER BY {order} LIMIT ? OFFSET ?", (*parameters, limit, offset))
             return [_event(event) for event in events], count
 
         return self.experience_db.read(read, ([], 0))

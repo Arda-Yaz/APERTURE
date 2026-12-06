@@ -51,8 +51,8 @@ export function Episodes({ route, revision }: { route: Route; revision: number }
   const selected = route.query.get('id') ?? list.data?.items[0]?.id
   const [eventClass, setClass] = useState('')
   const eventOffset = eventPage.episode === selected ? eventPage.offset : 0
-  const detail = useApi<{ episode: Session; events: EventRecord[]; total: number }>(selected ? endpoint('/episodes/' + key(selected), { limit: 50, offset: eventOffset }) : null, revision)
-  const events = detail.data?.events.filter(event => !eventClass || event.event_class === eventClass)
+  const detail = useApi<{ episode: Session; events: EventRecord[]; total: number }>(selected ? endpoint('/episodes/' + key(selected), { event_class: eventClass, limit: 50, offset: eventOffset }) : null, revision)
+  const events = detail.data?.events
   const eventMissing = Boolean(detail.data && selectedEvent && !events?.some(event => event.id === selectedEvent))
   const linked = useApi<EventRecord>(eventMissing && selectedEvent ? '/events/' + key(selectedEvent) : null, revision)
   useEffect(() => {
@@ -67,7 +67,7 @@ export function Episodes({ route, revision }: { route: Route; revision: number }
         {list.data && !list.data.items.length && <State kind={list.data.available ? 'empty' : 'unavailable'} title="No episodes available">New experience will appear as APERTURE records it.</State>}
         {list.data && <Pagination offset={episodeOffset} limit={limit} total={list.data.total} onChange={setEpisodeOffset} />}
       </Panel>
-      <Panel title={<><History size={17} /> Event timeline</>} action={<Select title="Event class" value={eventClass} onChange={setClass} options={[[ '', 'All events' ], [ 'observed', 'Observed' ], [ 'derived', 'Derived' ], [ 'system', 'System' ]]} />}>
+      <Panel title={<><History size={17} /> Event timeline</>} action={<Select title="Event class" value={eventClass} onChange={value => { setClass(value); setEventPage({ episode: selected ?? '', offset: 0 }) }} options={[[ '', 'All events' ], [ 'observed', 'Observed' ], [ 'derived', 'Derived' ], [ 'system', 'System' ]]} />}>
         <Feedback {...detail} />
         {!selected && <State title="Select an episode">Recorded events will appear in chronological order.</State>}
         {detail.data && <>

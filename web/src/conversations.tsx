@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, ArrowUp, AudioWaveform, Braces, Command, Fingerprint, History, MessageSquare, Plus, User } from 'lucide-react'
+import { ArrowRight, ArrowUp, AudioWaveform, Braces, Command, Fingerprint, History, MessageSquare, Plus, Search, User } from 'lucide-react'
 import { endpoint, key, useApi, type Rows, type Session, type Trace, type TraceReference, type Turn, type TurnDetail } from './api'
 import { Badge, Button, DataUnavailable, date, dateTime, Definition, EventCard, Feedback, Id, label, LinkLine, Links, PageHeading, Pagination, Panel, SearchBox, SourceEvent, State } from './components'
 import { href, navigate, type Route } from './routing'
 import { runInProgress, type Runner } from './runtime'
+import { ExperienceSearch } from './experience_search'
 
 function TraceInspector({ trace, detail, replyId }: { trace: Trace | null; detail: TurnDetail; replyId: string }) {
   if (!trace) return <State kind="unavailable" title="No trace recorded for this response.">Older turns and some execution paths have no recorded retrieval evidence.</State>
@@ -44,6 +45,7 @@ function TraceInspector({ trace, detail, replyId }: { trace: Trace | null; detai
 
 export function Conversations({ route, revision, runner }: { route: Route; revision: number; runner: Runner }) {
   const [search, setSearch] = useState('')
+  const [showExperienceSearch, setShowExperienceSearch] = useState(false)
   const [text, setText] = useState('')
   const [response, setResponse] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -85,8 +87,10 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   }
   return <>
     <PageHeading title="Conversations" description="Inspect a turn and trace the evidence supplied to APERTURE.">
+      <Button aria-expanded={showExperienceSearch} aria-controls="experience-search" onClick={() => setShowExperienceSearch(value => !value)}><Search size={17} /> Search history</Button>
       <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setTrackRun(false); setRestoreDraft(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
     </PageHeading>
+    <div id="experience-search" hidden={!showExperienceSearch}>{showExperienceSearch && <ExperienceSearch revision={revision} episode={selected} onSource={() => setTrackRun(false)} />}</div>
     <div className="conversation-grid">
       <Panel title={<><History size={16} /> Session history</>} className="conversation-history">
         <div className="toolbar"><SearchBox value={search} onChange={value => { setSearch(value); setOffset(0) }} placeholder="Search conversations" /></div>
@@ -107,7 +111,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
             const reply = event.event_type === 'assistant_message'
             if (!user && !reply) return <EventCard event={event} key={event.id} selected={selectedEvent === event.id} />
             const Icon = user ? User : AudioWaveform
-            return <article className={'message ' + (user ? 'message-user' : 'message-aperture')} id={'event-' + event.id} key={event.id}>
+            return <article className={'message ' + (user ? 'message-user' : 'message-aperture') + (selectedEvent === event.id ? ' event-selected' : '')} id={'event-' + event.id} key={event.id}>
               <header><span className="message-icon"><Icon size={15} /></span><strong>{user ? 'User message' : 'APERTURE response'}</strong><time>{dateTime(event.created_at)}</time></header>
               <p>{event.content}</p>
               {reply && detail.data!.replies.length > 1 && <Button variant="quiet" onClick={() => setResponse(detail.data!.replies.findIndex(item => item.event.id === event.id))}><Fingerprint size={15} /> Inspect this response</Button>}

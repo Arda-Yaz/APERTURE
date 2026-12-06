@@ -74,12 +74,15 @@ export function Pagination({ offset, limit, total, onChange }: { offset: number;
 export function Links({ children }: { children: ReactNode }) {
   return <div className="source-links">{children}</div>
 }
-export function LinkLine({ to, title, description, icon: Icon = ArrowUpRight }: { to: string; title: ReactNode; description?: ReactNode; icon?: ComponentType<{ size?: number }> }) {
-  return <a className="link-line" href={to}><Icon size={16} /><span><strong>{title}</strong>{description && <small>{description}</small>}</span><ChevronRight size={15} /></a>
+export function LinkLine({ to, title, description, icon: Icon = ArrowUpRight, onClick }: { to: string; title: ReactNode; description?: ReactNode; icon?: ComponentType<{ size?: number }>; onClick?: () => void }) {
+  return <a className="link-line" href={to} onClick={onClick}><Icon size={16} /><span><strong>{title}</strong>{description && <small>{description}</small>}</span><ChevronRight size={15} /></a>
+}
+export function sourceHref(event: Pick<EventRecord, 'id' | 'episode_id' | 'turn_id' | 'event_type'>) {
+  const conversation = event.turn_id && ['user_message', 'assistant_message'].includes(event.event_type)
+  return conversation ? href('conversations', { session: event.episode_id, turn: event.turn_id, event: event.id }) : href('episodes', { id: event.episode_id, event: event.id })
 }
 export function SourceEvent({ event }: { event: EventRecord }) {
-  const conversation = event.turn_id && ['user_message', 'assistant_message'].includes(event.event_type)
-  return <LinkLine icon={Fingerprint} to={conversation ? href('conversations', { session: event.episode_id, turn: event.turn_id, event: event.id }) : href('episodes', { id: event.episode_id, event: event.id })} title={event.content || label(event.event_type)} description={label(event.event_class) + ' · ' + date(event.created_at)} />
+  return <LinkLine icon={Fingerprint} to={sourceHref(event)} title={event.content || label(event.event_type)} description={label(event.event_class) + ' · ' + date(event.created_at)} />
 }
 export function Facts({ facts }: { facts: [string, ReactNode][] }) {
   return <dl className="facts">{facts.map(([term, detail]) => <div key={term}><dt>{term}</dt><dd>{detail ?? 'Unavailable'}</dd></div>)}</dl>
