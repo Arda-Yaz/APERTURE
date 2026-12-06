@@ -80,10 +80,14 @@ def load_manifest(path):
     sessions = data.get('sessions', [])
     if not isinstance(sessions, list) or not 1 <= len(sessions) <= 24:
         raise ValueError('Manifest requires 1–24 session definitions.')
-    ids = [item.get('id') for item in sessions]
-    if len(set(ids)) != len(ids) or any(not isinstance(item, str) or not item
-            or any(character not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for character in item) for item in ids):
+    ids = [item.get('id') if isinstance(item, dict) else None for item in sessions]
+    if any(not isinstance(item, str) or not item
+           or any(character not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for character in item)
+           for item in ids):
         raise ValueError('Session IDs must be unique safe filenames.')
+    folded_ids = {item.casefold() for item in ids}
+    if len(folded_ids) != len(ids) or 'study_calls' in folded_ids:
+        raise ValueError('Session IDs must be case-insensitively unique and cannot be study_calls.')
     limit = data.get('max_model_calls', MAX_CALLS)
     if type(limit) is not int or not 1 <= limit <= MAX_CALLS:
         raise ValueError('Study model-call limit must be 1–180.')
@@ -332,9 +336,9 @@ def safe_tools(llm, session, turn, log):
         yield
 
 
-def local_client():
+def local_client(*, timeout=120):
     import ollama
-    client = ollama.Client(host=HOST, timeout=120)
+    client = ollama.Client(host=HOST, timeout=timeout, follow_redirects=False, trust_env=False)
     if str(client._client.base_url).rstrip('/') != HOST:
         raise ValueError('Only the fixed 127.0.0.1 Ollama endpoint is permitted.')
     return client
@@ -344,8 +348,8 @@ def verified_client(client=None):
     import ollama
     if client is None:
         return local_client()
-    if isinstance(client, ollama.Client) and str(client._client.base_url).rstrip('/') != HOST:
-        raise ValueError('Injected Ollama clients must also use the fixed 127.0.0.1 endpoint.')
+    if isinstance(client, ollama.Client):
+        raise ValueError('Live Ollama transport must be constructed by the evaluator. Inject a test double for isolated tests.')
     return client
 
 

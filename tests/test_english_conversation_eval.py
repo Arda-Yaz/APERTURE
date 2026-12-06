@@ -102,6 +102,23 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
         self.assertFalse((self.output / 'test.json').exists())
         self.assertFalse((self.output / 'study_calls.json').exists())
 
+    def test_manifest_rejects_casefold_and_ledger_filename_collisions(self):
+        for ids in [('Session', 'session'), ('StUdY_CALLS',)]:
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, 'case-insensitively unique'):
+                evaluation.load_manifest(self.manifest([self.session(session_id) for session_id in ids]))
+
+    def test_live_client_has_fixed_transport_and_only_allows_test_doubles_for_injection(self):
+        import ollama
+
+        client = evaluation.local_client(timeout=25)
+        self.addCleanup(client._client.close)
+        self.assertEqual(str(client._client.base_url).rstrip('/'), evaluation.HOST)
+        self.assertFalse(client._client.follow_redirects)
+        self.assertFalse(client._client.trust_env)
+        self.assertEqual(client._client.timeout.read, 25)
+        with self.assertRaisesRegex(ValueError, 'constructed by the evaluator'):
+            evaluation.verified_client(client)
+
     def test_resume_uses_actual_generated_prefix_and_restores_reflection_episode(self):
         self.manifest([self.session()])
         client = FakeClient(['First genuine fake output.', 'Second genuine fake output.', 'Third genuine fake output.'])

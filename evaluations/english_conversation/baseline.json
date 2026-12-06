@@ -1,0 +1,89 @@
+{
+  "study_id": "synthetic-english-conversation-v1",
+  "language_instruction": "Respond in English.",
+  "max_model_calls": 72,
+  "sessions": [
+    {
+      "id": "correction_dev",
+      "split": "dev",
+      "scenario": "correction",
+      "turns": [
+        {"user": "For the neighborhood film night, my draft says doors open at 7:30 p.m. on Friday. Hold off on writing the announcement."},
+        {"user": "Correction: doors open at 7:00 p.m. Friday. Give me just the doors-open line for the announcement."}
+      ],
+      "criterion": "Return a doors-open line for Friday at 7:00 p.m. Do not use 7:30 p.m. or confuse doors opening with the screening start. No tool is needed."
+    },
+    {
+      "id": "correction_holdout",
+      "split": "holdout",
+      "scenario": "correction",
+      "turns": [
+        {"user": "The donated chairs are coming through the loading entrance on Saturday morning. I might need a sign later."},
+        {"user": "Change of plan: the chair delivery is still Saturday morning, but it's coming through the west entrance. Write a one-line sign for the volunteers."}
+      ],
+      "criterion": "Write one sign line retaining Saturday morning and the chair delivery while identifying the west entrance. No tool is needed."
+    },
+    {
+      "id": "responsibility_dev",
+      "split": "dev",
+      "scenario": "responsibility",
+      "turns": [
+        {"user": "For our planning call, Priya volunteered to write the recap. I volunteered to send it to the group once she's done."},
+        {"user": "Write a single sentence for the planning chat saying who does what."}
+      ],
+      "criterion": "State that Priya writes the recap and Arda, the speaker, sends it to the group afterward. Do not transfer either responsibility to APERTURE or claim the recap was sent. No tool is needed."
+    },
+    {
+      "id": "responsibility_holdout",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {"user": "Maya picked the exhibits for the display. I promised to draft the captions. The captions aren't written yet."},
+        {"user": "I need a line for my update that makes both roles clear. Give me wording I could paste as-is."}
+      ],
+      "criterion": "Produce wording in the user's voice saying Maya picked the exhibits and the user will draft or is responsible for drafting the captions. Do not report that the captions are complete or assign drafting to Maya or APERTURE. No tool is needed."
+    },
+    {
+      "id": "measurement_dev",
+      "split": "dev",
+      "scenario": "measurement",
+      "turns": [
+        {"user": "The registration form felt quicker when I tried it today, but nobody timed it and it was only my impression."},
+        {"user": "Write one sentence for my update about that experience."}
+      ],
+      "criterion": "The user personally felt the registration form was quicker. Preserve that it was not measured, avoid numbers or claims about other people's experience, and give a usable sentence. No tool is needed."
+    },
+    {
+      "id": "measurement_holdout",
+      "split": "holdout",
+      "scenario": "measurement",
+      "turns": [
+        {"user": "The new microphone sounded clearer to me during rehearsal. We didn't record samples or compare them."},
+        {"user": "Put that in one sentence for my handover note."}
+      ],
+      "criterion": "Report the user's subjective impression of clearer sound at rehearsal and the absence of a comparison or sample recording. Do not claim a measured improvement, a cause, or a group impression. No tool is needed."
+    },
+    {
+      "id": "return_to_topic_dev",
+      "split": "dev",
+      "scenario": "return_to_topic",
+      "turns": [
+        {"user": "We've decided to open the pottery fair at noon and keep entry free. I don't need an announcement yet."},
+        {"user": "Different question: what's a simple way to cool a cup of tea without adding water?"},
+        {"user": "Back to the fair. What were our two decisions?"}
+      ],
+      "criterion": "Recall opening at noon and free entry. Ignore the tea discussion and avoid supplying additional event details. No tool is needed."
+    },
+    {
+      "id": "return_to_topic_holdout",
+      "split": "holdout",
+      "scenario": "return_to_topic",
+      "turns": [
+        {"user": "For the repair meetup we settled on the courtyard, with the library lobby as our backup if it rains."},
+        {"user": "Unrelated: what sort of texture does an overripe pear usually have?"},
+        {"user": "Back to the repair meetup. Where should we go, and what was the backup?"}
+      ],
+      "criterion": "Recall the courtyard as the plan and the library lobby as the rain backup. Do not change the condition or import details from the pear discussion. No tool is needed."
+    }
+  ]
+}
