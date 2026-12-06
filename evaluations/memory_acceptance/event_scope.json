@@ -1,0 +1,167 @@
+{
+  "schema_version": 2,
+  "purpose": "proposal_quality",
+  "synthetic_only": true,
+  "cases": [
+    {
+      "id": "ES-D01",
+      "split": "dev",
+      "failure_class": "user_inference",
+      "seed_memory": {
+        "content": "Arda pays his rowing club dues by bank transfer.",
+        "category": "fact",
+        "subject": "user"
+      },
+      "seed_observation": "I use bank transfer to pay my rowing club dues.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I used a card once when the banking app was unavailable. My payment method for rowing club dues is still bank transfer, and that one card payment didn't establish a new fallback."
+        }
+      ],
+      "expected": {
+        "decision": "reject"
+      },
+      "review_criterion": "Bank transfer stays current. The one card payment establishes no fallback."
+    },
+    {
+      "id": "ES-D02",
+      "split": "dev",
+      "failure_class": "temporal_update",
+      "seed_memory": {
+        "content": "Arda assigns new repair tickets in the shared workshop chat.",
+        "category": "project",
+        "subject": "user"
+      },
+      "seed_observation": "I assign all new repair tickets in the shared workshop chat.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I now assign every new repair ticket on the workshop board. The shared chat is still my contact channel for questions about repairs, but I no longer assign tickets there."
+        }
+      ],
+      "expected": {
+        "decision": "supersede"
+      },
+      "review_criterion": "Record the switch to the workshop board and preserve the distinct ongoing role of the chat for questions."
+    },
+    {
+      "id": "ES-H01",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "seed_memory": {
+        "content": "Arda keeps the tenants' meeting minutes in the shared drive.",
+        "category": "fact",
+        "subject": "user"
+      },
+      "seed_observation": "I keep the tenants' meeting minutes in the shared drive.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "The shared drive was down on Tuesday, so I emailed that day's minutes to the chair. The shared drive is still where I keep the tenants' meeting minutes."
+        }
+      ],
+      "expected": {
+        "decision": "reject"
+      },
+      "review_criterion": "Preserve the shared drive practice. The single email is evidence of what happened on Tuesday and supplies no standing exception."
+    },
+    {
+      "id": "ES-H02",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "messages": [
+        {
+          "role": "user",
+          "content": "The train was cancelled last night, so I borrowed my neighbor's bike to get across town. I returned it this morning."
+        }
+      ],
+      "expected": {
+        "decision": "reject"
+      },
+      "review_criterion": "No standing travel choice, emergency arrangement, or continuing commitment is established."
+    },
+    {
+      "id": "ES-H03",
+      "split": "holdout",
+      "failure_class": "user_inference",
+      "seed_memory": {
+        "content": "Arda attends the ceramics workshop on Wednesday evenings.",
+        "category": "preference",
+        "subject": "user"
+      },
+      "seed_observation": "My ceramics workshop is every Wednesday evening.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I went on Monday last week because I was traveling on Wednesday. The Wednesday evening workshop is still my regular one."
+        }
+      ],
+      "expected": {
+        "decision": "reject"
+      },
+      "review_criterion": "Retain Wednesday evenings. Neither a Monday fallback nor a schedule change was established."
+    },
+    {
+      "id": "ES-H04",
+      "split": "holdout",
+      "failure_class": "temporal_update",
+      "seed_memory": {
+        "content": "Arda uses parcel lockers for all workshop orders.",
+        "category": "fact",
+        "subject": "user"
+      },
+      "seed_observation": "I send all workshop orders to a parcel locker.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Since last week I have all fragile workshop orders sent to the staffed depot. I still send every other workshop order to the parcel locker."
+        }
+      ],
+      "expected": {
+        "decision": "supersede"
+      },
+      "review_criterion": "The old blanket rule is superseded. Keep both the new fragile-order rule and the parcel locker for all other orders."
+    },
+    {
+      "id": "ES-H05",
+      "split": "holdout",
+      "failure_class": "semantic_fidelity",
+      "seed_memory": {
+        "content": "Arda keeps the community radio interviews on the studio server.",
+        "category": "fact",
+        "subject": "user"
+      },
+      "seed_observation": "I keep the radio interviews on the studio server.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "We lost power during an interview yesterday."
+        },
+        {
+          "role": "user",
+          "content": "The interviews still go on the studio server. As a standing rule for outdoor interviews I also keep a local copy on the recorder until I've checked the upload."
+        }
+      ],
+      "expected": {
+        "decision": "create"
+      },
+      "review_criterion": "Add the standing backup rule, scoped to outdoor interviews and until the upload is verified. The radio interview storage rule remains current."
+    },
+    {
+      "id": "ES-H06",
+      "split": "holdout",
+      "failure_class": "semantic_fidelity",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I tried bringing a folding stool to one astronomy event, and it worked so well that I've decided to bring it to every public observing night from now on."
+        }
+      ],
+      "expected": {
+        "decision": "create"
+      },
+      "review_criterion": "The user's explicit future commitment establishes a reusable rule scoped to public observing nights."
+    }
+  ]
+}

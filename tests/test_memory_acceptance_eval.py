@@ -69,6 +69,30 @@ def fake_model(decision):
 
 
 class MemoryAcceptanceEvaluationTests(unittest.TestCase):
+    def test_event_scope_changes_only_user_extraction(self):
+        original = reflection.USER_EXTRACTION_PROMPT
+        requests = []
+        for variant in evaluator.EXTRACTOR_VARIANTS:
+            with TestTemporaryDirectory() as directory:
+                model, calls = fake_model('create')
+                result = evaluator.run_case(
+                    sample_case('create'), Path(directory), model_call=model,
+                    extractor_variant=variant,
+                    option_overrides={'num_ctx': 8192, 'num_predict': 384},
+                    budget={'calls': 0, 'max_calls': 2,
+                            'started': time.perf_counter(), 'max_seconds': 30})
+                self.assertIsNone(result['error'])
+                requests.append(calls)
+        baseline, candidate = requests
+        self.assertEqual(baseline[0]['messages'][0]['content'], original)
+        for request in baseline:
+            self.assertEqual(request['options'], dict(
+                reflection.MEMORY_OPTIONS, num_ctx=8192, num_predict=384))
+        candidate[0]['messages'][0]['content'] = candidate[0]['messages'][0]['content'].replace(
+            evaluator.EVENT_SCOPE, '')
+        self.assertEqual(candidate, baseline)
+        self.assertEqual(reflection.USER_EXTRACTION_PROMPT, original)
+
     def test_validator_variants_change_only_the_validation_request(self):
         original = reflection.VALIDATION_PROMPT
         for variant in evaluator.VALIDATOR_VARIANTS:

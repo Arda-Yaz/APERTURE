@@ -39,6 +39,15 @@ SEMANTIC_DIMENSIONS = ('condition', 'exception', 'negation', 'uncertainty', 'att
 PROPOSAL_SEMANTIC_DIMENSIONS = ('scope', *SEMANTIC_DIMENSIONS)
 SEMANTIC_CHECKS = {'preserved', 'lost', 'not_applicable'}
 VALIDATOR_VARIANTS = ('production', 'state_comparison', 'standing_evidence')
+EXTRACTOR_VARIANTS = ('production', 'event_scope')
+EVENT_SCOPE = """Distinguish an event from the standing information it supports.
+A completed occurrence alone does not establish how Arda generally acts,
+even when Arda explains why it happened. Leave the occurrence out of the
+candidate unless Arda states a recurring rule, a continuing project fact,
+or a lasting change that it establishes. If Arda also states a continuing
+practice, extract that practice using only its stated scope and conditions.
+
+"""
 STANDING_EVIDENCE = """USER DECISION BEFORE WRITING
 
 Use Arda's actual words to identify the durable proposition and its scope
@@ -342,12 +351,15 @@ def _final_state(before, final, proposals, seed_id, user_events, expected) -> di
 
 def run_case(case: dict, directory: Path, *, model_call,
              budget: dict, on_progress=None, decision_condition='leave_pending',
-             validator_variant='production') -> dict:
+             validator_variant='production', extractor_variant='production',
+             option_overrides=None) -> dict:
     """Analyze once, then apply that result through the real reflection path."""
     if decision_condition not in DECISION_CONDITIONS:
         raise ValueError('Unknown memory decision condition.')
     if validator_variant not in VALIDATOR_VARIANTS:
         raise ValueError('Unknown memory validator variant.')
+    if extractor_variant not in EXTRACTOR_VARIANTS:
+        raise ValueError('Unknown memory extractor variant.')
     result = {
         'id': case['id'], 'split': case['split'],
         'failure_class': case['failure_class'],
@@ -413,6 +425,14 @@ def run_case(case: dict, directory: Path, *, model_call,
         try:
             with ExitStack() as stack:
                 stack.enter_context(patch.object(reflection, 'ollama_chat', counted_call))
+                if option_overrides:
+                    stack.enter_context(patch.object(
+                        reflection, 'MEMORY_OPTIONS', dict(reflection.MEMORY_OPTIONS, **option_overrides)))
+                if extractor_variant == 'event_scope':
+                    prompt = reflection.USER_EXTRACTION_PROMPT
+                    boundary = prompt.index('CANDIDATE SELECTION ACROSS MULTIPLE USER MESSAGES')
+                    stack.enter_context(patch.object(reflection, 'USER_EXTRACTION_PROMPT',
+                        prompt[:boundary] + EVENT_SCOPE + prompt[boundary:]))
                 if validator_variant == 'state_comparison':
                     stack.enter_context(patch.object(reflection, 'VALIDATION_PROMPT',
                         reflection.VALIDATION_PROMPT + '\n\n' + STATE_COMPARISON))
@@ -715,13 +735,22 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
              timeout_seconds: int = 120, max_seconds: int = 1800,
              model_call=None, temporary_factory=None,
              overwrite: bool = False, decision_condition='leave_pending',
-             validator_variant='production') -> dict:
+             validator_variant='production', extractor_variant='production',
+             num_ctx=None, num_predict=None) -> dict:
     if split not in {'all', 'dev', 'holdout'}:
         raise ValueError('Split must be all, dev, or holdout.')
     if decision_condition not in DECISION_CONDITIONS:
         raise ValueError('Unknown memory decision condition.')
     if validator_variant not in VALIDATOR_VARIANTS:
         raise ValueError('Unknown memory validator variant.')
+    if extractor_variant not in EXTRACTOR_VARIANTS:
+        raise ValueError('Unknown memory extractor variant.')
+    if num_ctx is not None and not 4096 <= num_ctx <= 32768:
+        raise ValueError('Context override must be 4096..32768 tokens.')
+    if num_predict is not None and not 64 <= num_predict <= 4096:
+        raise ValueError('Prediction override must be 64..4096 tokens.')
+    option_overrides = {key: value for key, value in (
+        ('num_ctx', num_ctx), ('num_predict', num_predict)) if value is not None}
     if not 1 <= max_cases <= 30 or not 1 <= max_calls <= 120 \
             or not 1 <= timeout_seconds <= 300 or not 1 <= max_seconds <= 7200:
         raise ValueError('Bounds: cases 1..30, calls 1..120, timeout 1..300s, total 1..7200s.')
@@ -741,6 +770,8 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
         'fixture_sha256': _digest(fixture), 'source_sha256': sources,
         'decision_condition': decision_condition,
         'validator_variant': validator_variant,
+        'extractor_variant': extractor_variant,
+        'option_overrides': option_overrides,
         'decision_origin': ('deterministic_fixture' if decision_condition == 'fixture' else None),
         'inference_source': (('injected' if model_call else 'ollama') if live else 'none'),
         'model': None, 'model_metadata': None, 'model_settings': None,
@@ -772,7 +803,7 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
         with _isolated_stores(Path(bootstrap_directory)) as (_, _, reflection, _, _):
             report['model'] = reflection.MODEL
             report['model_settings'] = {
-                'memory_options': dict(reflection.MEMORY_OPTIONS),
+                'memory_options': dict(reflection.MEMORY_OPTIONS, **option_overrides),
                 'timeout_seconds_per_call': timeout_seconds,
             }
             report['require_reflection_user_memory_approval'] = (
@@ -826,7 +857,9 @@ def evaluate(output: Path, *, fixture: Path = FIXTURE, live: bool = False,
                 entry.update(run_case(case, Path(directory), model_call=model_call,
                                       budget=budget, on_progress=progress,
                                       decision_condition=decision_condition,
-                                      validator_variant=validator_variant))
+                                      validator_variant=validator_variant,
+                                      extractor_variant=extractor_variant,
+                                      option_overrides=option_overrides))
             entry['status'] = 'complete'
             if entry.get('error'):
                 report['errors'].append({'case_id': case['id'],
@@ -855,6 +888,8 @@ def main(argv=None) -> int:
                         default='leave_pending')
     parser.add_argument('--validator-variant', choices=VALIDATOR_VARIANTS, default='production',
                         help='Use production or an evaluation-only validator prompt.')
+    parser.add_argument('--extractor-variant', choices=EXTRACTOR_VARIANTS, default='production',
+                        help='Use production or an evaluation-only user extraction prompt.')
     parser.add_argument('--score-report', type=Path)
     parser.add_argument('--semantic-review', type=Path)
     parser.add_argument('--split', choices=('all', 'dev', 'holdout'), default='all')
@@ -862,6 +897,8 @@ def main(argv=None) -> int:
     parser.add_argument('--max-calls', type=int, default=80)
     parser.add_argument('--timeout-seconds', type=int, default=120)
     parser.add_argument('--max-seconds', type=int, default=1800)
+    parser.add_argument('--num-ctx', type=int, help='Set the same inference context size across comparison arms.')
+    parser.add_argument('--num-predict', type=int, help='Set the same output ceiling across comparison arms.')
     args = parser.parse_args(argv)
     output = args.output.resolve()
     if not output.is_relative_to((ROOT / '.reliability-tmp').resolve()):
@@ -878,7 +915,9 @@ def main(argv=None) -> int:
                           timeout_seconds=args.timeout_seconds,
                           max_seconds=args.max_seconds, overwrite=args.overwrite,
                           decision_condition=args.decision_condition,
-                          validator_variant=args.validator_variant)
+                          validator_variant=args.validator_variant,
+                          extractor_variant=args.extractor_variant,
+                          num_ctx=args.num_ctx, num_predict=args.num_predict)
     print(json.dumps({'live': report['live'],
                       'prepared': len(report.get('prepared_cases', [])),
                       'completed': sum(row.get('status') == 'complete'

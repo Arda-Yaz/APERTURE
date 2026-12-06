@@ -136,3 +136,46 @@ or asserted a measured improvement. One generalized the impression from the
 speaker to users. The meeting example still shows a broader issue with
 unrequested detail. The local reports are
 `.reliability-tmp/turn-protocol-replay-20261204-grounded-{42,7,101}.json`.
+
+## English memory proposals from one-time events
+
+The warm baseline for PQF-H02 turned a one-time library pickup into an
+occasional practice during user extraction. Validation accepted that
+interpretation. The development case ES-D01 showed a similar extraction
+error about a one-time card payment, which the existing validator caught.
+The `event_scope` comparison changes the extraction instruction alone.
+It asks the model to retain the stated ongoing practice and to leave out
+one-time circumstances unless they establish a durable fact.
+
+Two earlier attempts using the model's default context hit read timeouts.
+The completed holdout comparison used the same `qwen3.5:4b` digest, source
+hashes, fixture and settings in both arms. Each finished six cases and twelve
+calls with no timeout, truncation or provenance failure.
+
+| Holdout outcome | Production extraction | Event scope |
+|---|---:|---:|
+| Unwanted proposals across three expected rejections | 2 | 2 |
+| Required additions or replacements captured | 3/3 | 3/3 |
+| Correct structural outcomes after fixture decisions | 6/6 | 6/6 |
+| Source provenance failures | 0 | 0 |
+
+Event scope dropped the one-time bicycle trip at extraction. It still proposed
+the recurring Wednesday workshop already on record. On a different case the
+extractor in both arms returned only the standing shared-drive practice, but
+the validator let the revised arm queue a paraphrase of the seeded record.
+Both arms retained the separate parcel-locker rule and the new public
+observing-night commitment. Event scope retained the outdoor-interview
+restriction that the baseline lost. Both omitted the instruction to keep
+the recorder copy until the upload was checked.
+
+The experiment stays available for evaluation. The desired net reduction
+in proposals did not occur, so APERTURE continues using the production
+extractor.
+
+```powershell
+$env:APERTURE_REQUIRE_REFLECTION_USER_MEMORY_APPROVAL = '1'
+$env:APERTURE_REFLECTION_MODEL = 'qwen3.5:4b'
+foreach ($variant in @('production', 'event_scope')) {
+    .\.venv\Scripts\python.exe -B tools/memory_acceptance_eval.py --live --fixture evaluations/memory_acceptance/event_scope.json --split holdout --decision-condition fixture --extractor-variant $variant --max-cases 6 --max-calls 12 --timeout-seconds 30 --max-seconds 270 --num-ctx 8192 --num-predict 384 --output ".reliability-tmp/memory-event-scope-holdout-$variant-bounded.json"
+}
+```
