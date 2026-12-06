@@ -38,7 +38,8 @@ class EnglishBaselineTests(unittest.TestCase):
         with TestTemporaryDirectory() as directory:
             with (patch.object(baseline.evaluation.tempfile, 'TemporaryDirectory', TestTemporaryDirectory),
                   patch.object(baseline.evaluation, 'verified_client') as client):
-                report = baseline.run(directory, split='holdout', seed=7, system_note='Evaluation-only note.')
+                report = baseline.run(directory, split='holdout', seed=7,
+                                      system_note='Evaluation-only note.', num_ctx=8192)
                 client.assert_not_called()
             self.assertFalse(report['live'])
             self.assertEqual(len(report['cases']), 4)
@@ -46,6 +47,9 @@ class EnglishBaselineTests(unittest.TestCase):
                 plan = json.loads((Path(directory) / record['artifact']).read_text(encoding='utf-8'))
                 self.assertFalse(plan['inference_performed'])
                 self.assertEqual(plan['conditions']['actor_options']['seed'], 7)
+                self.assertEqual(plan['conditions']['actor_options']['num_ctx'], 8192)
+                self.assertEqual(plan['conditions']['transport_context_tokens'], 8192)
+                self.assertEqual(plan['conditions']['reply_path'], 'production')
                 self.assertIn('Evaluation-only note.', plan['resumed_generated_history'][0]['content'])
             self.assertFalse((Path(directory) / 'study_calls.json').exists())
 
@@ -65,9 +69,9 @@ class EnglishBaselineTests(unittest.TestCase):
             'snapshot': {'databases': {'experience': {'events': events}}},
             'turns': [{'status': 'returned'}, {'status': 'returned', 'answer': 'Delivered reply.', 'tools': []}],
             'calls': [
-                {'turn': 1, 'module': 'llm', 'status': 'returned',
+                {'turn': 1, 'module': 'llm', 'stage': 'actor', 'status': 'returned',
                  'response': {'message': {'tool_calls': [{'function': {'name': 'earlier'}}]}}},
-                {'turn': 2, 'module': 'llm', 'status': 'returned',
+                {'turn': 2, 'module': 'llm', 'stage': 'actor', 'status': 'returned',
                  'response': {'message': {'tool_calls': [tool]}}},
             ],
         }
@@ -80,3 +84,5 @@ class EnglishBaselineTests(unittest.TestCase):
             {'id': 'event_id', 'type': 'tool_result', 'content': 'MEMORY_PENDING',
              'tool': 'save_memory', 'status': 'ok'},
         ])
+        state['calls'].pop()
+        self.assertEqual(baseline._summary(session, state)['status'], 'incomplete')

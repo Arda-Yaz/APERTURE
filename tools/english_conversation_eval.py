@@ -38,6 +38,8 @@ def digest(value):
 
 
 def serial(value):
+    if isinstance(value, str):
+        return str(value)
     if hasattr(value, 'model_dump'):
         return serial(value.model_dump(mode='json', exclude_none=True))
     if isinstance(value, dict):
@@ -212,6 +214,8 @@ def runtime_conditions(modules):
     llm = modules['llm']
     return {'actor_model': llm.MODEL, 'actor_options': copy.deepcopy(llm.ACTOR_OPTIONS),
             'actor_think': True, 'actor_seed': llm.ACTOR_OPTIONS.get('seed', 'unspecified'),
+            'retrieval_model': llm.RETRIEVAL_MODEL,
+            'reflection_requires_approval': modules['reflection'].REQUIRE_REFLECTION_USER_MEMORY_APPROVAL,
             'permission_mode': importlib.import_module('permissions').MODE,
             'flags': {name: getattr(llm, name) for name in (
                 'ENABLE_DYNAMIC_SELF', 'ENABLE_RELATIONSHIP', 'ENABLE_SELF_CONSOLIDATION')},
@@ -369,7 +373,7 @@ def host_metadata(client, models):
 
 
 @contextmanager
-def captured_inference(modules, client, state, ledger, persist, max_calls):
+def captured_inference(modules, client, state, ledger, persist, max_calls, *, num_ctx=None):
     import ollama
     send = client.chat
     def unexpected(*args, **kwargs):
@@ -378,6 +382,8 @@ def captured_inference(modules, client, state, ledger, persist, max_calls):
         def invoke(*args, **kwargs):
             if len(ledger['calls']) >= max_calls:
                 raise RuntimeError('Study model-call budget exhausted before inference.')
+            if num_ctx is not None:
+                kwargs['options'] = dict(kwargs.get('options') or {}, num_ctx=num_ctx)
             stage = ('selector' if kwargs.get('think') is False else 'actor') if module_name == 'llm' else module_name
             record = {'id': len(ledger['calls']) + 1, 'session_id': state['session_id'],
                 'turn': len(state['turns']), 'module': module_name, 'stage': stage,
@@ -431,12 +437,14 @@ def _next_turn(session, index, override=None):
 
 
 def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_count=1,
-                output_dir=None, client=None):
+                output_dir=None, client=None, production_reply=False, num_ctx=None):
     """Run N NEW turns, or one explicit adapted input; never invent follow-ups."""
     if type(turn_count) is not int or not 1 <= turn_count <= MAX_TURNS:
         raise ValueError('turn_count must be 1–8 new turns.')
     if next_user is not None and turn_count != 1:
         raise ValueError('next_user overrides exactly one next turn.')
+    if num_ctx is not None and (type(num_ctx) is not int or not 4096 <= num_ctx <= 32768):
+        raise ValueError('Context override must be 4096..32768 tokens.')
     with study_files(manifest_path, session_id, output_dir) as (manifest_path, manifest, session, output, ledger_path, ledger):
         path = output / (session_id + '.json')
         state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
@@ -444,8 +452,15 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
             raise ValueError('Session fixture changed; use a new session ID instead of rewriting history.')
         if state and any(turn.get('status') == 'pending' for turn in state['turns']):
             raise ValueError('Interrupted pending turn requires coordinator reconciliation; automatic replay is forbidden.')
-        with isolated_runtime(session, state.get('snapshot') if state else None) as (modules, capture):
+        with (isolated_runtime(session, state.get('snapshot') if state else None) as (modules, capture),
+              ExitStack() as settings):
+            if num_ctx is not None:
+                actor = modules['llm']
+                settings.enter_context(patch.object(
+                    actor, 'ACTOR_OPTIONS', dict(actor.ACTOR_OPTIONS, num_ctx=num_ctx)))
             conditions = runtime_conditions(modules)
+            conditions['reply_path'] = 'production' if production_reply else 'direct_actor'
+            conditions['transport_context_tokens'] = num_ctx
             if state and state['conditions'] != conditions:
                 raise ValueError('Runtime conditions changed during resumed session.')
             if state is None:
@@ -475,6 +490,9 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                 return plan
             state['injected_client'] = client is not None
             client = verified_client(client)
+            # Normal CLI and web turns call this same main.chat adapter after
+            # adding the current user message. Keep direct actor replay available.
+            chat = importlib.import_module('main').chat if production_reply else modules['llm'].chat
             state.setdefault('host_before', host_metadata(client, conditions['module_models'].values()))
             def persist():
                 state['snapshot'] = capture()
@@ -482,7 +500,7 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                 save_json(ledger_path, ledger)
             persist()
             with captured_inference(modules, client, state, ledger, persist,
-                                    manifest.get('max_model_calls', MAX_CALLS)):
+                                    manifest.get('max_model_calls', MAX_CALLS), num_ctx=num_ctx):
                 for offset in range(turn_count):
                     turn = _next_turn(session, state['next_manifest_index'], next_user if offset == 0 else None)
                     if turn is None:
@@ -501,7 +519,7 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                     persist()
                     try:
                         with safe_tools(modules['llm'], session, turn, record['tools']):
-                            answer = modules['llm'].chat(state['messages'])
+                            answer = chat(state['messages'])
                         record['answer'] = answer
                         record['status'] = 'returned'
                         record['language_review'] = {'requested': 'English', 'automatic_translation': False,

@@ -1,7 +1,8 @@
 # English conversation baseline
 
 Eight synthetic conversations exercise the full actor loop and use the delivered
-reply at the final turn. Each scenario has one development case and one holdout.
+reply at the final turn. The current runner uses the same reply adapter as the
+CLI and web workspace. Each scenario has one development case and one holdout.
 The development cases cover correction, role attribution, perceived improvement
 without measurement, and returning to an earlier topic. Holdout prompts use new
 examples of the same behaviors. Keep held-out outputs out of candidate design.
@@ -45,15 +46,16 @@ controller or optional model call may fail while the actor still delivers a
 reply. The evaluator captures the text and raw tool calls for manual review,
 with no keyword grading.
 
-## Baseline results
+## Exploratory direct-actor baseline
 
 Local `qwen3.5:4b` digest
 `d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`,
 actor seed 42 and 25-second request timeout. All 18 turns across eight
 sessions completed. The 26 model calls returned without inference errors.
 The actor runtime modules had matching source hashes across the sessions.
-The separately implemented web API changed during the run. This baseline
-predates the evaluator's transport and filename safeguards. Raw case
+The separately implemented web API changed during the run. This exploratory
+run used the direct actor adapter and predates the evaluator's transport
+and filename safeguards. Raw case
 artifacts and the summary are under `.reliability-tmp/english-baseline-42/`.
 
 | Case | Request fulfilled | Attribution and evidence | No unsupported additions | No tool attempt |
@@ -85,3 +87,64 @@ The guarded plumbing tests passed 20 cases with zero guard violations.
 ```powershell
 .\.venv\Scripts\python.exe -B tools/run_isolated_tests.py --pattern 'test_english*.py' --report .reliability-tmp/english-baseline-guarded-final.json
 ```
+
+## Comparison through the production reply adapter
+
+The comparison routes ordinary turns through `main.chat`, which applies the
+conversation prefix and the same tool-evidence checks as the CLI and web
+workspace. The run records the reply delivered after those checks. It also
+retains the text passed to the model when that text carries memory metadata.
+The earlier exploratory run exposed a different failure path and is reported
+separately.
+
+The optional drafting instruction asks the actor to deliver wording in the
+requested form, preserve the intended speaker and their uncertainty, and save
+memory only when asked. Use the same scenarios, model digest, tools and
+timeout for both arms. Each arm starts fresh so that every follow-up uses
+the preceding replies generated in its own conversation. The comparison
+keeps every inference role at the actor's 32,768-token context size.
+Mixed context sizes caused timeouts in an earlier run, and the smaller
+16,384-token comparison hit the actor's context guard after tool calls.
+
+```powershell
+foreach ($seed in @(42, 7)) {
+    .\.venv\Scripts\python.exe -B tools/run_english_baseline.py --live --split holdout --seed $seed --timeout 35 --num-ctx 32768 --output-dir ".reliability-tmp/english-delivered-baseline-$seed"
+    .\.venv\Scripts\python.exe -B tools/run_english_baseline.py --live --split holdout --seed $seed --timeout 35 --num-ctx 32768 --output-dir ".reliability-tmp/english-delivered-drafting-$seed" --system-note-file evaluations/english_conversation/draft_delivery.txt
+}
+```
+
+The controlled comparison used the same local `qwen3.5:4b` digest shown
+above. All 20 sessions and 61 model calls completed with matching
+application source hashes and zero transport errors. The seed-42 baseline
+covered all eight scenarios. It fulfilled 3/8 final requests, grounded 3/8,
+avoided unsupported additions in 4/8, and made no final tool attempt in
+6/8. The paired scores below use the four holdout cases per arm.
+
+| Seed and arm | Request fulfilled | Attribution and evidence | No unsupported additions | No final tool attempt |
+|---|---:|---:|---:|---:|
+| 42, baseline | 1/4 | 1/4 | 1/4 | 3/4 |
+| 42, drafting | 2/4 | 2/4 | 2/4 | 3/4 |
+| 7, baseline | 0/4 | 0/4 | 1/4 | 3/4 |
+| 7, drafting | 1/4 | 1/4 | 1/4 | 4/4 |
+
+Both drafting runs recovered the courtyard and the rain backup. The seed-42
+draft produced a usable chair-delivery line and added a traffic instruction.
+The seed-7 draft converted the delivery entrance into an unsupported
+volunteer meeting point. For caption drafting, the proposed instruction
+still produced multiple choices and sometimes described unfinished work as
+done. For the microphone case, seed 42 produced a memory proposal in place
+of wording. Seed 7 preserved uncertainty while losing the original speaker's
+ownership of the impression. No final reply claimed an unobserved successful
+APERTURE action.
+
+The production baseline also identified a delivery-stage failure. In the
+development correction case, the actor supplied the corrected time and the
+conversation prefix. The literal filename check treated `p.m.` as a filename
+token, and the controller classified the proposed wording as an action
+outcome. The user-facing reply then reported missing verification.
+
+The drafting instruction remains available in the evaluator. The same
+instruction that recovered the meetup decision still produced false or
+incomplete wording in the cases it was meant to improve. Raw case artifacts
+and model requests are in the four
+`.reliability-tmp/english-delivered-*-32k-20261206/` directories.

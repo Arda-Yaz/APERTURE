@@ -119,6 +119,38 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'constructed by the evaluator'):
             evaluation.verified_client(client)
 
+    def test_production_reply_replay_uses_the_normal_delivery_protocol(self):
+        self.manifest([self.session(turns=1)])
+        client = FakeClient(['APERTURE_CONVERSATION: The corrected arrival time is 7 p.m.'])
+        state = evaluation.run_session(self.manifest_path, 'test', live=True,
+                                       output_dir=self.output, client=client,
+                                       production_reply=True, num_ctx=16384)
+        self.assertEqual(state['conditions']['reply_path'], 'production')
+        self.assertEqual(client.requests[0]['options']['num_ctx'], 16384)
+        self.assertTrue(any(isinstance(message.get('content'), str)
+                            and 'APERTURE_CONVERSATION:' in message['content']
+                            for message in client.requests[0]['messages']))
+        self.assertEqual(state['turns'][0]['answer'], 'The corrected arrival time is 7 p.m.')
+
+    def test_resume_rejects_changed_approval_policy_or_retrieval_model(self):
+        self.manifest([self.session()])
+        client = FakeClient()
+        evaluation.run_session(self.manifest_path, 'test', live=True,
+                               output_dir=self.output, client=client)
+        reflection = evaluation.importlib.import_module('reflection')
+        llm = evaluation.importlib.import_module('llm')
+        call_count = len(client.requests)
+        for module, setting, changed_value in (
+            (reflection, 'REQUIRE_REFLECTION_USER_MEMORY_APPROVAL',
+             not reflection.REQUIRE_REFLECTION_USER_MEMORY_APPROVAL),
+            (llm, 'RETRIEVAL_MODEL', 'other-retrieval-model'),
+        ):
+            with (self.subTest(setting=setting), patch.object(module, setting, changed_value),
+                  self.assertRaisesRegex(ValueError, 'Runtime conditions changed')):
+                evaluation.run_session(self.manifest_path, 'test', live=True,
+                                       output_dir=self.output, client=client)
+        self.assertEqual(len(client.requests), call_count)
+
     def test_resume_uses_actual_generated_prefix_and_restores_reflection_episode(self):
         self.manifest([self.session()])
         client = FakeClient(['First genuine fake output.', 'Second genuine fake output.', 'Third genuine fake output.'])

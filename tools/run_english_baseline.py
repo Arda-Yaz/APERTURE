@@ -15,8 +15,11 @@ FIXTURE = evaluation.ROOT / 'evaluations/english_conversation/baseline.json'
 def _summary(session, state):
     turns = state['turns']
     final = turns[-1] if turns else {}
-    completed = len(turns) == len(session['turns']) and final.get('status') == 'returned'
     calls = [call for call in state['calls'] if call['turn'] == len(turns)]
+    completed = (
+        len(turns) == len(session['turns']) and final.get('status') == 'returned'
+        and any(call['stage'] == 'actor' and call['status'] == 'returned' for call in calls)
+    )
     attempts = [
         tool
         for call in calls
@@ -59,7 +62,7 @@ def _summary(session, state):
     }
 
 
-def run(output, *, live=False, split='all', seed=42, timeout=25, system_note=''):
+def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='', num_ctx=None):
     """Preserve full turns and raw requests via the existing actor evaluator."""
     if not 1 <= timeout <= 120:
         raise ValueError('Timeout must be between 1 and 120 seconds.')
@@ -88,6 +91,8 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='')
         'split': split,
         'actor_seed': seed,
         'timeout_seconds': timeout,
+        'context_tokens': num_ctx,
+        'reply_path': 'production',
         'system_note': system_note,
         'cases': [],
     }
@@ -101,7 +106,8 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='')
     ):
         for session in sessions:
             state = evaluation.run_session(FIXTURE, session['id'], output_dir=output,
-                                           live=live, turn_count=len(session['turns']))
+                                           live=live, turn_count=len(session['turns']),
+                                           production_reply=True, num_ctx=num_ctx)
             if live:
                 report['cases'].append(_summary(session, state))
             else:
@@ -120,11 +126,12 @@ def main():
     parser.add_argument('--split', choices=('all', 'dev', 'holdout'), default='all')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--timeout', type=float, default=25)
+    parser.add_argument('--num-ctx', type=int, help='Use one context size for every inference role.')
     parser.add_argument('--system-note-file', type=Path, help='Optional evaluation-only addition to the system prompt.')
     args = parser.parse_args()
     note = args.system_note_file.read_text(encoding='utf-8').strip() if args.system_note_file else ''
     report = run(args.output_dir, live=args.live, split=args.split, seed=args.seed,
-                 timeout=args.timeout, system_note=note)
+                 timeout=args.timeout, system_note=note, num_ctx=args.num_ctx)
     for case in report['cases']:
         print(case['id'], case['status'])
     raise SystemExit(int(any(case['status'] == 'incomplete' or case.get('inference_errors')
