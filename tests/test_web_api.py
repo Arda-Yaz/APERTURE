@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from isolation_support import TestTemporaryDirectory
+from experience import ExperienceStore
 from goals import GoalStore
 from memory_panel_demo import create_demo_files
 from web_api import create_app
@@ -90,6 +91,73 @@ class WebApiTests(unittest.TestCase):
     def test_custom_stores_require_an_explicit_runtime(self):
         with self.assertRaisesRegex(ValueError, "explicitly configured runtime"):
             create_app(memory_db=self.directory / "fixture.db")
+
+    def test_experience_search_reads_observations_from_injected_store(self):
+        client = self.client(fixtures=False)
+        store = ExperienceStore(self.databases[1])
+        older = store.create_episode()
+        current = store.create_episode()
+
+        def add(episode, event_type, actor, content, day="2026-11-26", event_class="observed", metadata=None):
+            with patch("experience._now", return_value=day + "T12:00:00+00:00"):
+                return store.append_event(episode_id=episode, turn_id="turn_fixture", event_type=event_type,
+                                          event_class=event_class, actor=actor, content=content, metadata=metadata)
+
+        query = "[p%_x]"
+        earlier = add(older, "user_message", "user", query, day="2026-11-25")
+        latest = [add(current, "user_message", "user", query) for _ in range(6)]
+        answer = add(current, "assistant_message", "aperture", query)
+        add(current, "assistant_message", "aperture", query, event_class="derived")
+
+        def lookup(q, **filters):
+            response = client.get("/api/experience/search", params={"q": q, **filters})
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        with patch("experience._CURRENT_EPISODE_ID", current):
+            matches = lookup(query.upper())["matches"]
+        self.assertEqual([match["event_id"] for match in matches],
+                         [answer["id"], *(event["id"] for event in reversed(latest[-4:]))])
+        self.assertEqual((matches[0]["episode_id"], matches[0]["turn_id"], matches[0]["speaker"]),
+                         (current, "turn_fixture", "aperture"))
+        self.assertEqual(matches[0]["snippet"], query)
+        matches = lookup(query, speaker="user", episode_id=older, date_from="2026-11-25",
+                         date_to="2026-11-25")["matches"]
+        self.assertEqual([match["event_id"] for match in matches], [earlier["id"]])
+        self.assertEqual(lookup(query, speaker="user", episode_id=older, date_from="2026-11-26")["status"],
+                         "no_results")
+
+        call = add(current, "tool_call", "aperture", "read_source", metadata={
+            "tool_name": "read_source", "arguments": {"root": str(self.directory), "path": "private-argument"}})
+        result = add(current, "tool_result", "tool", "private-result", metadata={
+            "tool_name": "read_source", "status": "ok"})
+        add(current, "tool_call", "aperture", "read_source", metadata={
+            "tool_name": "read_source", "arguments": {"root": str(self.directory.parent)}})
+        add(current, "tool_result", "tool", "private-result", metadata={"tool_name": "read_source", "status": "ok"})
+        before = self.databases[1].read_bytes()
+        with patch("permissions.MODE", "MEMORY_ASSISTANT"), patch("permissions.WORKSPACE", self.directory):
+            matches = lookup("read_source", speaker="tool")["matches"]
+            self.assertEqual([(match["event_id"], match["snippet"], match["tool_status"]) for match in matches],
+                             [(result["id"], "read_source [ok]", "ok"), (call["id"], "read_source", None)])
+            self.assertEqual(lookup("private", speaker="tool")["status"], "no_results")
+        self.assertEqual(self.databases[1].read_bytes(), before)
+
+    def test_experience_search_distinguishes_invalid_query_and_unavailable_store(self):
+        client = self.client(fixtures=False)
+        for params in ({}, {"q": "x" * 161}, {"q": "\x00"}, {"q": "x", "speaker": "unknown"},
+                       {"q": "x", "date_to": "2026-11-31"}, {"q": "x", "episode_id": "x" * 101},
+                       {"q": "x", "date_from": "2026-11-26", "date_to": "2026-11-25"}):
+            with self.subTest(params=params):
+                response = client.get("/api/experience/search", params=params)
+                self.assertEqual(response.status_code, 422)
+                self.assertIsInstance(response.json()["detail"], str)
+        response = client.get("/api/experience/search", params={"q": "topic"})
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "unavailable"))
+        self.assertFalse(self.databases[1].exists())
+        self.databases[1].write_bytes(b"invalid fixture database")
+        response = client.get("/api/experience/search", params={"q": "topic"})
+        self.assertEqual((response.status_code, response.json()["status"]), (200, "unavailable"))
+        self.assertEqual(self.databases[1].read_bytes(), b"invalid fixture database")
 
     def test_goal_management_is_explicit_and_bound_to_exact_ids(self):
         self.runtime = WebRuntime()

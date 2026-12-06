@@ -16,6 +16,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 import config
+from experience import search_observed_experience
 from goals import DB_PATH as GOALS_DB, MUTATING_TOOLS
 from memory_panel_data import EXPERIENCE_DB, MEMORY_DB
 from permissions import MODE
@@ -117,6 +118,25 @@ class EpisodeDetail(BaseModel):
     episode: Session
     events: list[Event]
     total: int
+
+
+class ExperienceMatch(BaseModel):
+    event_id: str
+    episode_id: str
+    turn_id: str | None
+    created_at: str
+    event_type: Literal["user_message", "assistant_message", "tool_call", "tool_result"]
+    speaker: Literal["user", "aperture", "tool"]
+    snippet: str
+    snippet_truncated: bool
+    tool_name: str | None = None
+    tool_status: str | None = None
+
+
+class ExperienceSearch(BaseModel):
+    status: Literal["ok", "no_results", "unavailable"]
+    matches: list[ExperienceMatch]
+    message: str
 
 
 class MemoryDetail(BaseModel):
@@ -370,6 +390,15 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
     @application.get("/api/events/{event_id}", response_model=Event)
     def event(event_id: Identifier):
         return _found(data().events_by_id([event_id]).get(event_id), "Event")
+
+    @application.get("/api/experience/search", response_model=ExperienceSearch, response_model_exclude_unset=True)
+    def search_experience(q: str = "", speaker: str = "any", date_from: str = "",
+                          date_to: str = "", episode_id: str = ""):
+        result = search_observed_experience(q, speaker, date_from, date_to, episode_id,
+                                          workspace_db=Path(experience_db))
+        if result["status"] == "unsupported":
+            raise HTTPException(status_code=422, detail=result["message"])
+        return result
 
     @application.get("/api/memories", response_model=Page[Memory])
     def memories(q: Search = "", category: Search = "", subject: Search = "", status: Search = "",

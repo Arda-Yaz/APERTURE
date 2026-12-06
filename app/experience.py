@@ -984,8 +984,10 @@ def search_observed_experience(
     date_from: str = "",
     date_to: str = "",
     episode_id: str = "",
+    *,
+    workspace_db: Path | None = None,
 ) -> dict:
-    """Search prior observed messages and authorized tool activity metadata."""
+    """Search prior observations, or all observations in an explicit workspace database."""
     if not isinstance(query, str) or "\x00" in query or not 1 <= len(query.strip()) <= 160:
         return _experience_search_unsupported("Use a literal search phrase of 1 to 160 characters.")
     if not isinstance(speaker, str) or speaker not in _EXPERIENCE_SEARCH_FILTERS:
@@ -1001,23 +1003,35 @@ def search_observed_experience(
     if date_from and date_to and date_from > date_to:
         return _experience_search_unsupported("The starting date must be no later than the ending date.")
 
-    store = _STORE or ExperienceStore(DB_PATH, initialize=False)
-    matches = []
-    if store.db_path.is_file():
-        try:
+    workspace = workspace_db is not None
+    if workspace:
+        store = ExperienceStore(workspace_db, initialize=False)
+    else:
+        store = _STORE or ExperienceStore(DB_PATH, initialize=False)
+
+    scope = "recorded sessions" if workspace else "prior sessions"
+    unavailable = "Stored experience is unavailable for search."
+    try:
+        if store.db_path.is_file():
             matches = store.find_observed_experience(
                 pattern=re.compile(re.escape(query.strip()), re.IGNORECASE),
                 event_types=_EXPERIENCE_SEARCH_FILTERS[speaker],
-                current_episode_id=get_current_episode_id(create_if_missing=False),
+                current_episode_id=None if workspace else get_current_episode_id(create_if_missing=False),
                 episode_id=episode_id,
                 date_from=date_from,
                 date_to=date_to,
             )
-        except sqlite3.Error:
-            return _experience_search_unsupported("Stored experience is unavailable for search.")
+        elif workspace:
+            return {"status": "unavailable", "matches": [], "message": unavailable}
+        else:
+            matches = []
+    except (sqlite3.Error, OSError):
+        if workspace:
+            return {"status": "unavailable", "matches": [], "message": unavailable}
+        return _experience_search_unsupported(unavailable)
     if not matches:
         return {"status": "no_results", "matches": [],
-                "message": "No matching eligible observations were found in prior sessions."}
+                "message": f"No matching eligible observations were found in {scope}."}
     return {"status": "ok", "matches": matches,
             "message": "These prior observations describe recorded events at their original times."}
 
