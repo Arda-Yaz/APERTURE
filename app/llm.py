@@ -1203,6 +1203,7 @@ def chat(
             print(f"[RESULT] {str(result)[:500]}")
             result_event = record_tool_result(
                 turn_id, tool_name=tool_name, result=result, status=result_status,
+                call_event_id=call_event['id'],
             )
             actor_result = (annotate_tool_result(tool_name, result, result_event['id'])
                             if result_status == 'ok' else result)

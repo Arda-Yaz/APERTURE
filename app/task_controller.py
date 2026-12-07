@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass
 from config import resolve_inference_settings
+from experience import is_observed_tool_pair
 from inference import role_chat
 
 ollama_chat = role_chat('task_controller')
@@ -135,20 +136,10 @@ class EvidenceBundle:
         self.omitted = 0
 
     def add(self, call, result):
-        if not call or not result:
+        if not call or not result or not is_observed_tool_pair(call, result):
             self.omitted += 1
             return
-        tool = call.get('metadata', {}).get('tool_name')
-        paired = (call.get('event_class') == result.get('event_class') == 'observed'
-                  and call.get('event_type') == 'tool_call'
-                  and result.get('event_type') == 'tool_result'
-                  and call.get('turn_id') == result.get('turn_id')
-                  and call.get('episode_id') == result.get('episode_id')
-                  and isinstance(call.get('seq'), int) and result.get('seq') == call['seq'] + 1
-                  and tool == result.get('metadata', {}).get('tool_name'))
-        if not paired:
-            self.omitted += 1
-            return
+        tool = call['metadata']['tool_name']
         status = result.get('metadata', {}).get('status')
         category = ('reports_and_plans' if tool == 'checkpoint_goal' else
                     'non_supporting_context' if tool in EXCLUDED_TOOLS or status == 'unchanged' else

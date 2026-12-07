@@ -14,10 +14,10 @@ import task_controller as controller
 
 def pair(tool='read_source', status='ok', index=0, content=None):
     call = {'id': f'call{index}', 'seq': index * 2 + 1, 'turn_id': 'turn', 'episode_id': 'episode',
-            'event_class': 'observed', 'event_type': 'tool_call',
+            'event_class': 'observed', 'event_type': 'tool_call', 'actor': 'aperture',
             'metadata': {'tool_name': tool, 'arguments': {'root': 'fixture', 'path': 'a.py', 'secret': '[REDACTED]'}}}
     result = {'id': f'result{index}', 'seq': index * 2 + 2, 'turn_id': 'turn', 'episode_id': 'episode',
-              'event_class': 'observed', 'event_type': 'tool_result',
+              'event_class': 'observed', 'event_type': 'tool_result', 'actor': 'tool',
               'content': content if content is not None else json.dumps({'status': 'ok', 'path': 'a.py',
                    'range': {'returned_start': 2}, 'coverage': {'complete': False}, 'truncated': True,
                    'continuation': 'next', 'evidence': [{'path': 'a.py', 'line': 2, 'text': 'class Store: pass'}]}),
@@ -78,6 +78,22 @@ class AssessmentTests(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(self.evidence.entries, ensure_ascii=False)), 16000)
         self.assertEqual(controller.parse_assessment(verdict(), self.evidence).status, 'invalid')
         self.assertGreater(self.evidence.omitted, 0)
+
+    def test_explicit_result_link_allows_interleaving_and_rejects_mismatches(self):
+        call, result = pair()
+        result['seq'] = call['seq'] + 3
+        result['metadata']['call_event_id'] = call['id']
+        evidence = controller.EvidenceBundle()
+        evidence.add(call, result)
+        self.assertEqual(evidence.eligible_refs, {result['id']})
+
+        for link in (None, '', [], 'different_call'):
+            with self.subTest(link=link):
+                call, result = pair()
+                result['metadata']['call_event_id'] = link
+                evidence = controller.EvidenceBundle()
+                evidence.add(call, result)
+                self.assertFalse(evidence.supplied_refs)
 
     def test_explicit_file_target_must_match_cited_observation(self):
         self.evidence = controller.EvidenceBundle()

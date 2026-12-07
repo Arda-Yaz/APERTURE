@@ -785,7 +785,15 @@ class ExperienceStore:
                 FROM events AS event
                 LEFT JOIN events AS previous
                     ON event.event_type = 'tool_result'
-                    AND previous.seq = event.seq - 1
+                    AND previous.seq = CASE
+                        WHEN NOT json_valid(event.metadata_json) THEN NULL
+                        WHEN json_type(event.metadata_json, '$.call_event_id') IS NULL
+                            THEN event.seq - 1
+                        WHEN json_type(event.metadata_json, '$.call_event_id') = 'text'
+                            THEN (SELECT seq FROM events
+                                  WHERE id = json_extract(event.metadata_json, '$.call_event_id'))
+                    END
+                    AND previous.seq < event.seq
                     AND previous.episode_id = event.episode_id
                     AND previous.turn_id = event.turn_id
                     AND previous.event_class = 'observed'
@@ -1166,18 +1174,19 @@ def record_tool_result(
     tool_name: str,
     result: Any,
     status: str = "ok",
+    call_event_id: str | None = None,
 ) -> dict:
 
+    metadata = {"tool_name": tool_name, "status": status}
+    if call_event_id is not None:
+        metadata["call_event_id"] = call_event_id
     return record_event(
         turn_id=turn_id,
         event_type="tool_result",
         event_class="observed",
         actor="tool",
         content=result,
-        metadata={
-            "tool_name": tool_name,
-            "status": status,
-        },
+        metadata=metadata,
     )
 
 
@@ -1926,6 +1935,26 @@ def recall_recent_activity(
     )
 
 
+def is_observed_tool_pair(call: dict, result: dict) -> bool:
+    """Check recorded provenance, with adjacency reserved for legacy results."""
+    call_metadata = call.get('metadata', {})
+    result_metadata = result.get('metadata', {})
+    tool = call_metadata.get('tool_name')
+    call_seq, result_seq = call.get('seq'), result.get('seq')
+    if (call.get('event_type') != 'tool_call' or result.get('event_type') != 'tool_result'
+            or call.get('event_class') != 'observed' or result.get('event_class') != 'observed'
+            or call.get('actor') != 'aperture' or result.get('actor') != 'tool'
+            or not call.get('episode_id') or call.get('episode_id') != result.get('episode_id')
+            or not call.get('turn_id') or call.get('turn_id') != result.get('turn_id')
+            or not isinstance(tool, str) or not tool or tool != result_metadata.get('tool_name')
+            or type(call_seq) is not int or type(result_seq) is not int or call_seq >= result_seq):
+        return False
+    if 'call_event_id' in result_metadata:
+        link = result_metadata['call_event_id']
+        return isinstance(link, str) and bool(link) and link == call.get('id')
+    return result_seq == call_seq + 1
+
+
 def recent_tool_observations(*, limit: int = 6, max_chars: int = 7000) -> list[dict]:
     """Original observed pairs from this episode; never derived summaries.
 
@@ -1939,15 +1968,20 @@ def recent_tool_observations(*, limit: int = 6, max_chars: int = 7000) -> list[d
     limit = max(1, min(int(limit), 10))
     max_chars = max(1500, min(int(max_chars), 12000))
     events = _get_store().recent_tool_events(episode_id=episode_id, limit=limit * 4 + 8)
+    by_id = {event['id']: event for event in events}
+    by_seq = {event['seq']: event for event in events}
     pairs = []
-    for call, result in zip(events, events[1:]):
-        tool = call.get('metadata', {}).get('tool_name')
-        if (call.get('event_type') != 'tool_call' or result.get('event_type') != 'tool_result'
-                or call.get('event_class') != 'observed' or result.get('event_class') != 'observed'
-                or call.get('episode_id') != episode_id or result.get('episode_id') != episode_id
-                or call.get('turn_id') != result.get('turn_id')
-                or result.get('seq') != call.get('seq', -2) + 1
-                or tool != result.get('metadata', {}).get('tool_name')
+    for result in events:
+        if result.get('event_type') != 'tool_result':
+            continue
+        metadata = result.get('metadata', {})
+        tool = metadata.get('tool_name')
+        link = metadata.get('call_event_id')
+        if 'call_event_id' in metadata:
+            call = by_id.get(link) if isinstance(link, str) else None
+        else:
+            call = by_seq.get(result['seq'] - 1)
+        if (call is None or not is_observed_tool_pair(call, result)
                 or tool in {'recall_recent_activity', 'checkpoint_goal', 'search_memory', 'search_experience'}):
             continue
         pair = json.loads(evidence_context(call, result, max_chars=2500))

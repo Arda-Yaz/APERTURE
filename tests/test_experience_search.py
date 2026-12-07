@@ -133,6 +133,39 @@ class ExperienceSearchTests(unittest.TestCase):
             self.assertIsNone(experience.get_current_episode_id(create_if_missing=False))
             self.assertFalse(missing_path.parent.exists())
 
+    def test_explicit_tool_result_link_survives_interleaving_and_keeps_permissions(self):
+        with TestTemporaryDirectory() as workspace, patch.object(permissions, "WORKSPACE", Path(workspace)):
+            call = self.add(self.older, "tool_call", "aperture", "read_source", metadata={
+                "tool_name": "read_source", "arguments": {"root": workspace}})
+            self.add(self.newer, "user_message", "arda", "Other episode")
+            result = self.add(self.older, "tool_result", "tool", "Source text", metadata={
+                "tool_name": "read_source", "status": "ok", "call_event_id": call["id"]})
+            self.assertEqual([item["event_id"] for item in self.lookup("read_source [ok]")["matches"]],
+                             [result["id"]])
+
+            outside = self.add(self.older, "tool_call", "aperture", "read_source", metadata={
+                "tool_name": "read_source", "arguments": {"root": str(self.directory)}})
+            for link in (None, [], "wrong-id", outside["id"]):
+                self.add(self.older, "tool_call", "aperture", "read_source", metadata={
+                    "tool_name": "read_source", "arguments": {"root": workspace}})
+                self.add(self.older, "tool_result", "tool", "Source text", metadata={
+                    "tool_name": "read_source", "status": "ok", "call_event_id": link})
+            self.assertEqual([item["event_id"] for item in self.lookup("read_source [ok]")["matches"]],
+                             [result["id"]])
+
+    def test_recent_tool_observations_use_the_explicit_call_id(self):
+        call = experience.record_tool_call("turn_read", tool_name="read_source")
+        self.add(self.newer, "user_message", "arda", "Other episode")
+        result = experience.record_tool_result("turn_read", tool_name="read_source",
+                                               result="Source text", call_event_id=call["id"])
+        experience.record_tool_call("turn_read", tool_name="read_source")
+        experience.record_tool_result("turn_read", tool_name="read_source",
+                                      result="Mismatched source", call_event_id="wrong-id")
+
+        self.assertEqual(self.store.events_by_ids([result["id"]])[0]["metadata"]["call_event_id"], call["id"])
+        self.assertEqual([item["result_event_id"] for item in experience.recent_tool_observations()],
+                         [result["id"]])
+
     def test_cold_search_reads_existing_history_without_initializing_or_writing_it(self):
         event = self.add(self.older, "user_message", "arda", "A cold history marker.")
         before = self.store.db_path.read_bytes()
