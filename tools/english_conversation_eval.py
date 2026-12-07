@@ -8,7 +8,6 @@ fixtures. Results are observations for manual review, never model self-grades.
 from __future__ import annotations
 
 import argparse
-import ast
 import copy
 import hashlib
 import importlib
@@ -18,7 +17,7 @@ import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,16 +59,6 @@ def save_json(path, value):
     temporary = path.with_suffix(path.suffix + '.pending')
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
     temporary.replace(path)
-
-
-def initial_system_prompt():
-    tree = ast.parse((ROOT / 'app/main.py').read_text(encoding='utf-8'))
-    function = next(node for node in tree.body
-                    if isinstance(node, ast.FunctionDef) and node.name == 'initial_messages')
-    for node in ast.walk(function):
-        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'messages' for target in node.targets):
-            return ast.literal_eval(node.value)[0]['content']
-    raise ValueError('Cannot find main initial system prompt; update evaluator adapter.')
 
 
 def load_manifest(path):
@@ -211,7 +200,10 @@ def isolated_runtime(session, snapshot=None):
 
 
 def runtime_conditions(modules):
+    from config import INFERENCE_ROLES, resolve_inference_settings
+
     llm = modules['llm']
+    inference = {role: resolve_inference_settings(role) for role in INFERENCE_ROLES}
     return {'actor_model': llm.MODEL, 'actor_options': copy.deepcopy(llm.ACTOR_OPTIONS),
             'actor_think': True, 'actor_seed': llm.ACTOR_OPTIONS.get('seed', 'unspecified'),
             'retrieval_model': llm.RETRIEVAL_MODEL,
@@ -220,6 +212,8 @@ def runtime_conditions(modules):
             'flags': {name: getattr(llm, name) for name in (
                 'ENABLE_DYNAMIC_SELF', 'ENABLE_RELATIONSHIP', 'ENABLE_SELF_CONSOLIDATION')},
             'module_models': {name: module.MODEL for name, module in modules.items() if hasattr(module, 'MODEL')},
+            'inference_limits': {role: {'num_predict': settings.num_predict, 'retries': settings.retries}
+                                 for role, settings in inference.items()},
             'evaluator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'source_sha256': {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                               for path in sorted((ROOT / 'app').glob('*.py'))},
@@ -373,31 +367,39 @@ def host_metadata(client, models):
 
 
 @contextmanager
-def captured_inference(modules, client, state, ledger, persist, max_calls, *, num_ctx=None):
+def captured_inference(client, state, ledger, persist, max_calls, *, num_ctx=None):
+    import inference
     import ollama
+
     send = client.chat
+
     def unexpected(*args, **kwargs):
         raise AssertionError('Uncaptured model inference is forbidden.')
-    def wrapper(module_name):
-        def invoke(*args, **kwargs):
+
+    class RecordingClient:
+        def __init__(self, role):
+            self.role = role
+
+        def chat(self, **kwargs):
             if len(ledger['calls']) >= max_calls:
                 raise RuntimeError('Study model-call budget exhausted before inference.')
             if num_ctx is not None:
                 kwargs['options'] = dict(kwargs.get('options') or {}, num_ctx=num_ctx)
-            stage = ('selector' if kwargs.get('think') is False else 'actor') if module_name == 'llm' else module_name
+            stage = 'selector' if self.role == 'retrieval' else self.role
+            module_name = 'llm' if self.role in {'actor', 'retrieval'} else self.role
             record = {'id': len(ledger['calls']) + 1, 'session_id': state['session_id'],
                 'turn': len(state['turns']), 'module': module_name, 'stage': stage,
-                'request': serial(kwargs), 'positional_arguments': serial(args), 'status': 'pending'}
+                'role': self.role, 'request': serial(kwargs), 'positional_arguments': [], 'status': 'pending'}
             ledger['calls'].append({'id': record['id'], 'session_id': state['session_id'], 'stage': stage})
             state['calls'].append(record)
             persist()
             started = time.perf_counter()
             try:
-                response = send(*args, **kwargs)
-                record['response'] = serial(response)
-                record['status'] = 'returned'
+                response = send(**kwargs)
                 if isinstance(response, dict):
                     response = ollama.ChatResponse.model_validate(response)
+                record['response'] = serial(response)
+                record['status'] = 'returned'
                 return response
             except Exception as exc:
                 record['status'] = 'error'
@@ -410,13 +412,13 @@ def captured_inference(modules, client, state, ledger, persist, max_calls, *, nu
                 except Exception as exc:
                     record['loaded_models_after_error'] = f'{type(exc).__name__}: {exc}'
                 persist()
-        return invoke
+
     with ExitStack() as stack:
         stack.enter_context(patch.object(ollama, 'chat', side_effect=unexpected))
         stack.enter_context(patch.object(ollama.Client, 'chat', side_effect=unexpected))
         stack.enter_context(patch.object(ollama.AsyncClient, 'chat', side_effect=unexpected))
-        for name in ('llm', 'reflection', 'self_state', 'relationship', 'task_controller'):
-            stack.enter_context(patch.object(modules[name], 'ollama_chat', side_effect=wrapper(name)))
+        stack.enter_context(patch.object(
+            inference, '_open_client', side_effect=lambda settings, role: nullcontext(RecordingClient(role))))
         yield
 
 
@@ -437,7 +439,7 @@ def _next_turn(session, index, override=None):
 
 
 def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_count=1,
-                output_dir=None, client=None, production_reply=False, num_ctx=None):
+                output_dir=None, client=None, production_reply=False, num_ctx=None, system_note=''):
     """Run N NEW turns, or one explicit adapted input; never invent follow-ups."""
     if type(turn_count) is not int or not 1 <= turn_count <= MAX_TURNS:
         raise ValueError('turn_count must be 1–8 new turns.')
@@ -461,18 +463,23 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
             conditions = runtime_conditions(modules)
             conditions['reply_path'] = 'production' if production_reply else 'direct_actor'
             conditions['transport_context_tokens'] = num_ctx
+            conditions['system_note_sha256'] = digest(system_note)
             if state and state['conditions'] != conditions:
                 raise ValueError('Runtime conditions changed during resumed session.')
             if state is None:
-                system = initial_system_prompt()
+                messages = importlib.import_module('main').initial_messages(use_previous_episode=False)
+                system = messages[0]['content']
+                if system_note:
+                    system += '\n\n' + system_note
                 if session.get('initial_bridge'):
                     system += '\n\n' + session['initial_bridge']
                 system += '\n\nRespond in English.'
+                messages[0]['content'] = system
                 state = {'study_id': manifest['study_id'], 'session_id': session_id,
                     'fixture_sha256': digest(session), 'fixture': session, 'conditions': conditions,
                     'memory_fixture_scope': 'current-state reconstruction, not original historical snapshot',
                     'initial_bridge_scope': 'provided fixture' if session.get('initial_bridge') else 'empty; fresh start',
-                    'messages': [{'role': 'system', 'content': system}], 'next_manifest_index': 0,
+                    'messages': messages, 'next_manifest_index': 0,
                     'turns': [], 'calls': [], 'snapshot': capture(), 'live': live}
             if len(state['turns']) + turn_count > MAX_TURNS:
                 raise ValueError('Per-session eight-turn limit would be exceeded.')
@@ -499,7 +506,7 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                 save_json(path, state)
                 save_json(ledger_path, ledger)
             persist()
-            with captured_inference(modules, client, state, ledger, persist,
+            with captured_inference(client, state, ledger, persist,
                                     manifest.get('max_model_calls', MAX_CALLS), num_ctx=num_ctx):
                 for offset in range(turn_count):
                     turn = _next_turn(session, state['next_manifest_index'], next_user if offset == 0 else None)
@@ -551,12 +558,19 @@ def run_minimal(manifest_path, source_session, turn_index, *, live=False, output
         if type(turn_index) is not int or not 1 <= turn_index <= len(source['turns']):
             raise ValueError('Minimal turn index must identify an existing actual turn (1-based).')
         prefix = source['turns'][turn_index - 1]['input_messages']
+        actor_request = next((call.get('request') for call in source.get('calls', ())
+                              if call.get('turn') == turn_index and call.get('stage') == 'actor'), None)
+        if (not isinstance(actor_request, dict) or not actor_request.get('model')
+                or not isinstance(actor_request.get('options'), dict)):
+            raise ValueError('The source turn has no recorded actor request with model and options.')
+        options = copy.deepcopy(actor_request['options'])
         with isolated_runtime({'id': 'minimal', 'memory_records': []}) as (modules, _):
             llm = modules['llm']
             messages = [{'role': 'system', 'content': 'You are a helpful assistant. Respond in English.'}]
             messages += copy.deepcopy([message for message in prefix if message.get('role') != 'system'])
-            request = {'model': llm.MODEL, 'messages': llm.prepare_actor_messages(messages, tools=[]),
-                       'tools': [], 'think': True, 'options': copy.deepcopy(llm.ACTOR_OPTIONS)}
+            request = {'model': actor_request['model'],
+                       'messages': llm.prepare_actor_messages(messages, tools=[], options=options),
+                       'tools': [], 'think': actor_request.get('think'), 'options': options}
             record = {'session_id': source_session, 'source_turn': turn_index,
                       'source_prefix_sha256': digest(prefix), 'request': serial(request), 'live': live,
                       'interventions': ['brief system replaces APERTURE system/persona', 'no tools; tool absence changes available evidence',

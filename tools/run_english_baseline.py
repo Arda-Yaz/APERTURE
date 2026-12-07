@@ -23,7 +23,7 @@ def _summary(session, state):
     attempts = [
         tool
         for call in calls
-        if call['module'] == 'llm'
+        if call['stage'] == 'actor'
         for tool in call.get('response', {}).get('message', {}).get('tool_calls', [])
     ]
     events = state['snapshot']['databases']['experience']['events']
@@ -74,7 +74,6 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
     if output.exists() and any(output.iterdir()):
         raise ValueError('Use a new output directory for each run.')
     original_runtime = evaluation.isolated_runtime
-    original_prompt = evaluation.initial_system_prompt
     original_metadata = evaluation.host_metadata
     original_local_client = evaluation.local_client
 
@@ -98,8 +97,6 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
     }
     with (
         patch.object(evaluation, 'isolated_runtime', seeded_runtime),
-        patch.object(evaluation, 'initial_system_prompt',
-                     side_effect=lambda: original_prompt() + ('\n\n' + system_note if system_note else '')),
         patch.object(evaluation, 'local_client', side_effect=lambda: original_local_client(timeout=timeout)),
         patch.object(evaluation, 'host_metadata',
                      side_effect=lambda *args: dict(original_metadata(*args), timeout_seconds=timeout)),
@@ -107,7 +104,7 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
         for session in sessions:
             state = evaluation.run_session(FIXTURE, session['id'], output_dir=output,
                                            live=live, turn_count=len(session['turns']),
-                                           production_reply=True, num_ctx=num_ctx)
+                                           production_reply=True, num_ctx=num_ctx, system_note=system_note)
             if live:
                 report['cases'].append(_summary(session, state))
             else:

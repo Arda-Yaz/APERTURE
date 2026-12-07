@@ -58,6 +58,21 @@ class FakeClient:
         return result
 
 
+class StrictSDKClient(FakeClient):
+    def chat(self, *, model, messages, options, think, tools=None, format=None):
+        if messages[0]['content'].startswith('Select stored memory IDs'):
+            candidate = json.loads(messages[-1]['content'])['active_memory_records'][0]
+            self.requests.append(evaluation.serial({
+                'model': model, 'messages': messages, 'options': options,
+                'think': think, 'format': format,
+            }))
+            return {'model': model, 'message': {'role': 'assistant',
+                    'content': json.dumps({'memory_ids': [candidate['id']]})},
+                    'done': True, 'done_reason': 'stop'}
+        return super().chat(model=model, messages=messages, options=options,
+                            think=think, tools=tools, format=format)
+
+
 class EnglishConversationEvaluationTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -150,6 +165,23 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
                 evaluation.run_session(self.manifest_path, 'test', live=True,
                                        output_dir=self.output, client=client)
         self.assertEqual(len(client.requests), call_count)
+
+    def test_active_memory_uses_semantic_selection_through_the_sdk_boundary(self):
+        records = self.full_memories()
+        session = self.session(memory_records=records)
+        session['turns'] = [{'user': 'When is my favorite time to get things done?'}]
+        self.manifest([session])
+        client = StrictSDKClient()
+        with patch.dict('os.environ', {'APERTURE_INFERENCE_NUM_PREDICT_RETRIEVAL': '128'}):
+            state = evaluation.run_session(self.manifest_path, 'test', live=True,
+                                           output_dir=self.output, client=client)
+        selected, actor = state['calls']
+        self.assertEqual((selected['role'], selected['stage'], selected['status']),
+                         ('retrieval', 'selector', 'returned'))
+        self.assertEqual(selected['request']['options']['num_predict'], 128)
+        self.assertNotIn('role', selected['request'])
+        self.assertEqual(actor['role'], 'actor')
+        self.assertIn(records[0]['content'], actor['request']['messages'][0]['content'])
 
     def test_resume_uses_actual_generated_prefix_and_restores_reflection_episode(self):
         self.manifest([self.session()])
@@ -352,18 +384,38 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
     def test_minimal_reuses_actual_prefix_options_and_has_no_tools_memory_or_cognition(self):
         self.manifest([self.session()])
         client = FakeClient(['Prior generated English response.', 'Original second response.'])
-        state = evaluation.run_session(self.manifest_path, 'test', live=True, turn_count=2,
-                                       output_dir=self.output, client=client)
+        with evaluation.isolated_runtime({'id': 'setup'}) as (modules, _):
+            llm = modules['llm']
+        with (patch.object(llm, 'MODEL', 'recorded-actor:fixture'),
+              patch.object(llm, 'ACTOR_OPTIONS', dict(llm.ACTOR_OPTIONS, seed=7)),
+              patch.dict('os.environ', {'APERTURE_INFERENCE_NUM_PREDICT_ACTOR': '384'})):
+            state = evaluation.run_session(self.manifest_path, 'test', live=True, turn_count=2,
+                                           output_dir=self.output, client=client, num_ctx=16384)
         baseline = evaluation.run_minimal(self.manifest_path, 'test', 2, live=True,
             output_dir=self.output, client=FakeClient(['Minimal response.']))
         request = baseline['request']
         self.assertEqual(request['messages'][1:], state['turns'][1]['input_messages'][1:])
         self.assertEqual(request['tools'], [])
-        self.assertEqual(request['options'], state['conditions']['actor_options'])
+        self.assertEqual(request['model'], 'recorded-actor:fixture')
+        self.assertEqual(request['options'], client.requests[1]['options'])
+        self.assertEqual(request['options']['seed'], 7)
+        self.assertEqual(request['options']['num_ctx'], 16384)
+        self.assertEqual(request['options']['num_predict'], 384)
         self.assertTrue(request['think'])
         self.assertNotIn('<ACTOR_MEMORY>', str(request))
         self.assertEqual(baseline['response']['message']['content'], 'Minimal response.')
         self.assertTrue(any('unavailable' in item for item in baseline['interventions']))
+
+    def test_minimal_requires_actual_recorded_actor_request(self):
+        self.manifest([self.session()])
+        evaluation.run_session(self.manifest_path, 'test', live=True,
+                               output_dir=self.output, client=FakeClient())
+        path = self.output / 'test.json'
+        state = json.loads(path.read_text(encoding='utf-8'))
+        state['calls'] = []
+        path.write_text(json.dumps(state), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'no recorded actor request'):
+            evaluation.run_minimal(self.manifest_path, 'test', 1, output_dir=self.output)
 
     def test_raw_turkish_answer_preserved_and_flagged_without_retry_or_translation(self):
         self.manifest([self.session()])

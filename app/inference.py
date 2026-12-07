@@ -50,6 +50,12 @@ def _validate_response(response, role):
     return response
 
 
+def _open_client(settings, role):
+    """Open the transport used for a normalized inference role."""
+    return ollama.Client(host=settings.host, timeout=settings.timeout_seconds,
+                         follow_redirects=False)
+
+
 def chat(*, role='actor', **kwargs):
     if run_cancelled():
         raise InferenceError('cancelled', role=role)
@@ -71,8 +77,7 @@ def chat(*, role='actor', **kwargs):
     options['num_predict'] = min(requested_limit, settings.num_predict)
     kwargs['options'] = options
     # One client per call, deterministically closed. HTTPX has no transport retries.
-    with ollama.Client(host=settings.host, timeout=settings.timeout_seconds,
-                       follow_redirects=False) as client:
+    with _open_client(settings, role) as client:
         for attempt in range(settings.retries + 1):
             if run_cancelled():
                 raise InferenceError('cancelled', role=role)
