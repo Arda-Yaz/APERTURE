@@ -171,6 +171,25 @@ class ChatActionGroundingTests(unittest.TestCase):
                 self.assertIn(observation['id'], answer)
                 judge.assert_called_once()
 
+    def test_clock_times_in_drafts_do_not_trigger_file_verification(self):
+        for time in ('7:00 p.m.', '08:30 A.M.', '12 a.m.'):
+            with self.subTest(time=time):
+                candidate = f'Doors open at {time}'
+                answers, _, judge = self.run_cli(
+                    [f'Write one announcement line for the doors opening at {time}'],
+                    [reply(f'{llm.CONVERSATION_PREFIX} {candidate}')], [])
+                self.assertEqual(answers, [candidate])
+                judge.assert_not_called()
+
+        for path in ('agenda.md', './p.m', '`p.m`'):
+            with self.subTest(path=path):
+                answers, _, judge = self.run_cli(
+                    [f'Update {path} to say that doors open at 7:00 p.m.'],
+                    [reply(f'{llm.CONVERSATION_PREFIX} I updated the file.')],
+                    [reply(json.dumps({'classification': 'action_outcome'}))])
+                self.assertEqual(answers, [llm.UNVERIFIED_ACTION])
+                judge.assert_called_once()
+
     def test_multiple_file_reads_require_evidence_for_each_requested_file(self):
         for goal, calls, file_requirements, claim, satisfied in (
             ('Read a.txt and b.txt', ['a.txt'], {'a.txt': 'read', 'b.txt': 'read'}, 'I read both files.', False),

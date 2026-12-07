@@ -22,6 +22,8 @@ ASSESSMENT_STATUSES = {'satisfied', 'incomplete', 'insufficient_evidence'}
 PATH_TOKEN = re.compile(r'''`([^`]+)`|"([^"]+)"|'([^']+)'|[^\s`"'<>,;!?()[\]{}]+''')
 FILE_LITERAL = re.compile(r'(?:[A-Za-z]:)?[\w ./\\-]*[\w-]')
 UNQUOTED_NUMBER = re.compile(r'\d+(?:[./]\d+)+')
+MERIDIEM = re.compile(r'[ap]\.m', re.IGNORECASE)
+CLOCK_BEFORE = re.compile(r'(?<![\w:./\\-])(?:0?[1-9]|1[0-2])(?::[0-5]\d(?::[0-5]\d)?)?[^\S\r\n]+\Z')
 CONVERSATION_FORMAT = {
     'type': 'object',
     'properties': {'classification': {'enum': ['conversation', 'action_outcome']}},
@@ -41,6 +43,8 @@ def explicit_file_targets(text):
         quoted = next((group for group in token.groups() if group is not None), None)
         path = quoted if quoted is not None else token[0].rstrip('.')
         if not FILE_LITERAL.fullmatch(path) or (quoted is None and UNQUOTED_NUMBER.fullmatch(path)):
+            continue
+        if quoted is None and MERIDIEM.fullmatch(path) and CLOCK_BEFORE.search(text, 0, token.start()):
             continue
         if any(separator in path for separator in ('/', '\\', '.')):
             targets.add(path)
