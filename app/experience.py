@@ -607,6 +607,7 @@ class ExperienceStore:
         episode_id: str,
         *,
         limit: int = 6,
+        include_drafts: bool = True,
     ) -> list[dict]:
 
         limit = max(
@@ -629,11 +630,14 @@ class ExperienceStore:
                       'user_message',
                       'assistant_message'
                   )
+                  AND (? OR CASE WHEN json_valid(metadata_json)
+                                 THEN json_extract(metadata_json, '$.mode') END IS NOT 'draft')
                 ORDER BY seq DESC
                 LIMIT ?
                 """,
                 (
                     episode_id,
+                    include_drafts,
                     limit,
                 ),
             ).fetchall()
@@ -1114,6 +1118,8 @@ def record_event(
 
 def start_turn(
     user_message: str,
+    *,
+    mode: str = 'chat',
 ) -> str:
 
     turn_id = (
@@ -1126,6 +1132,7 @@ def start_turn(
         event_class="observed",
         actor="arda",
         content=user_message,
+        metadata={'mode': mode} if mode != 'chat' else None,
     )
 
     return turn_id
@@ -1134,6 +1141,8 @@ def start_turn(
 def record_assistant_message(
     turn_id: str,
     content: str,
+    *,
+    mode: str = 'chat',
 ) -> dict:
 
     return record_event(
@@ -1144,6 +1153,7 @@ def record_assistant_message(
         event_class="observed",
         actor="aperture",
         content=content,
+        metadata={'mode': mode} if mode != 'chat' else None,
     )
 
 
@@ -1376,6 +1386,7 @@ def get_turn_events(
 def get_recent_observed_message_events(
     *,
     limit: int = 6,
+    include_drafts: bool = True,
 ) -> list[dict]:
 
     episode_id = (
@@ -1392,6 +1403,7 @@ def get_recent_observed_message_events(
         .recent_observed_message_events(
             episode_id,
             limit=limit,
+            include_drafts=include_drafts,
         )
     )
 

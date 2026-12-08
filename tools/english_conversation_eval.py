@@ -439,7 +439,8 @@ def _next_turn(session, index, override=None):
 
 
 def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_count=1,
-                output_dir=None, client=None, production_reply=False, num_ctx=None, system_note=''):
+                output_dir=None, client=None, production_reply=False, num_ctx=None, system_note='',
+                final_mode='chat'):
     """Run N NEW turns, or one explicit adapted input; never invent follow-ups."""
     if type(turn_count) is not int or not 1 <= turn_count <= MAX_TURNS:
         raise ValueError('turn_count must be 1–8 new turns.')
@@ -447,6 +448,8 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
         raise ValueError('next_user overrides exactly one next turn.')
     if num_ctx is not None and (type(num_ctx) is not int or not 4096 <= num_ctx <= 32768):
         raise ValueError('Context override must be 4096..32768 tokens.')
+    if final_mode not in {'chat', 'draft'} or (final_mode == 'draft' and not production_reply):
+        raise ValueError('Draft comparison requires the production reply path.')
     with study_files(manifest_path, session_id, output_dir) as (manifest_path, manifest, session, output, ledger_path, ledger):
         path = output / (session_id + '.json')
         state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
@@ -464,6 +467,7 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
             conditions['reply_path'] = 'production' if production_reply else 'direct_actor'
             conditions['transport_context_tokens'] = num_ctx
             conditions['system_note_sha256'] = digest(system_note)
+            conditions['final_mode'] = final_mode
             if state and state['conditions'] != conditions:
                 raise ValueError('Runtime conditions changed during resumed session.')
             if state is None:
@@ -518,15 +522,22 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                         break
                     if not isinstance(turn.get('user'), str) or not turn['user'].strip():
                         raise ValueError('Every actual turn requires nonempty English user text.')
-                    state['messages'].append({'role': 'user', 'content': turn['user']})
+                    mode = final_mode if state['next_manifest_index'] == len(session['turns']) - 1 else 'chat'
+                    user_message = {'role': 'user', 'content': turn['user']}
                     record = {'index': len(state['turns']) + 1, 'input': turn,
-                              'input_messages': copy.deepcopy(state['messages']), 'tools': [],
+                              'input_messages': copy.deepcopy([*state['messages'], user_message]),
+                              'mode': mode, 'tools': [],
                               'first_call_id': len(ledger['calls']) + 1, 'status': 'pending'}
                     state['turns'].append(record)
                     persist()
                     try:
                         with safe_tools(modules['llm'], session, turn, record['tools']):
-                            answer = chat(state['messages'])
+                            if mode == 'draft':
+                                answer = importlib.import_module('main').execute_turn(
+                                    state['messages'], turn['user'], None, mode=mode)
+                            else:
+                                state['messages'].append(user_message)
+                                answer = chat(state['messages'])
                         record['answer'] = answer
                         record['status'] = 'returned'
                         record['language_review'] = {'requested': 'English', 'automatic_translation': False,

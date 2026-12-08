@@ -59,6 +59,7 @@ def prepare_messages(messages, tools=None, options=None):
     # instructions, including permission/controller instructions, stay whole.
     optional = []
     for message in messages:
+        message.pop('_aperture_draft', None)
         suffix = message.pop('_aperture_optional_suffix', None)
         whole = bool(message.pop('_aperture_optional_context', False))
         optional.append(suffix if isinstance(suffix, str) and suffix

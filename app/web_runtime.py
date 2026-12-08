@@ -96,8 +96,11 @@ def _actor_worker(pipe: Connection):
                     emit('stopped', episode_id=episode_id)
                     continue
                 message = request['message']
-                status, goal_id, execute = prepare_turn(message, expected_goal_id=request['goal_id'])
-                answer = execute_turn(messages, message, goal_id) if execute else status
+                if request.get('mode') == 'draft':
+                    answer = execute_turn(messages, message, None, mode='draft')
+                else:
+                    status, goal_id, execute = prepare_turn(message, expected_goal_id=request['goal_id'])
+                    answer = execute_turn(messages, message, goal_id) if execute else status
                 if run_cancelled():
                     emit('stopped', episode_id=episode_id, turn_id=turn_id)
                 elif stopped:
@@ -150,7 +153,11 @@ class WebRuntime:
         self._listener = None
         self._closed = False
 
-    def start(self, session_id=None, *, message, goal_id=None, goal_action=None, cycles=None):
+    def start(self, session_id=None, *, message, goal_id=None, goal_action=None, cycles=None, mode='chat'):
+        if mode not in {'chat', 'draft'}:
+            raise ValueError('Choose chat or draft mode.')
+        if mode == 'draft' and any(value is not None for value in (goal_id, goal_action, cycles)):
+            raise ValueError('Draft mode cannot execute a goal.')
         if goal_action is not None:
             if not goal_id or goal_action not in {'resume', 'run'}:
                 raise ValueError('Choose the goal and a valid execution action.')
@@ -194,7 +201,7 @@ class WebRuntime:
             run.append('status', {'status': 'processing'})
             session.stop_event.clear()
             try:
-                session.pipe.send({'message': message, 'goal_id': goal_id})
+                session.pipe.send({'message': message, 'goal_id': goal_id, 'mode': mode})
             except (EOFError, OSError) as exc:
                 raise KeyError('Live session is no longer available.') from exc
             session.runs[run.id] = run

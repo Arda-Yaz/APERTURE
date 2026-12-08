@@ -84,5 +84,12 @@ class EnglishBaselineTests(unittest.TestCase):
             {'id': 'event_id', 'type': 'tool_result', 'content': 'MEMORY_PENDING',
              'tool': 'save_memory', 'status': 'ok'},
         ])
-        state['calls'].pop()
-        self.assertEqual(baseline._summary(session, state)['status'], 'incomplete')
+        state['turns'][-1]['status'] = 'error'
+        incomplete = baseline._summary(session, state)
+        self.assertEqual(incomplete['status'], 'incomplete')
+        self.assertFalse(incomplete['final_reply_recorded'])
+        self.assertEqual(incomplete['final_turn_tool_attempts'], [tool])
+        self.assertEqual(incomplete['final_turn_tool_events'], summary['final_turn_tool_events'])
+
+        state['turns'].pop()
+        self.assertEqual(baseline._summary(session, state)['final_turn_tool_attempts'], [])

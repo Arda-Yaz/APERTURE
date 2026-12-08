@@ -30,6 +30,8 @@ Pop-Location
 
 Open Conversations to start a local session. Try asking APERTURE to remember that you prefer the Atlas project weekly summary on Friday, then open Approval Queue to review the proposal and its source. [Installation and configuration](docs/INSTALLATION.md)
 
+Select **Write draft** for a single reply that uses the current conversation and leaves tools and automatic memory updates off. In the CLI, enter `/draft <request>`. The draft and its request appear in conversation history.
+
 ## CLI and desktop viewer
 
 Use the CLI for terminal interaction or the desktop viewer for read-only inspection. Choose a session and turn in the viewer to see the recorded reply and available source events.

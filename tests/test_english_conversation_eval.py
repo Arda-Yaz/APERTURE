@@ -183,6 +183,27 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
         self.assertEqual(actor['role'], 'actor')
         self.assertIn(records[0]['content'], actor['request']['messages'][0]['content'])
 
+    def test_comparison_drafts_only_the_final_turn_through_production(self):
+        self.manifest([self.session(turns=2)])
+        client = FakeClient(['APERTURE_CONVERSATION: Earlier reply.', 'The finished draft.'])
+        state = evaluation.run_session(self.manifest_path, 'test', live=True, turn_count=2,
+                                       output_dir=self.output, client=client,
+                                       production_reply=True, final_mode='draft')
+        first, final = state['turns']
+        self.assertEqual((first['mode'], final['mode']), ('chat', 'draft'))
+        self.assertEqual(final['answer'], 'The finished draft.')
+        self.assertIn({'role': 'assistant', 'content': 'Earlier reply.'}, final['input_messages'])
+        request = client.requests[-1]
+        self.assertEqual(request['tools'], [])
+        user_text = final['input']['user']
+        self.assertEqual(sum(message['content'] == user_text for message in request['messages']), 1)
+        self.assertEqual(sum(message['content'] == user_text for message in state['messages']), 1)
+        events = state['snapshot']['databases']['experience']['events']
+        user_event = next(event for event in events if event['content'] == user_text)
+        self.assertTrue(any(event['turn_id'] == user_event['turn_id']
+                            and event['event_type'] == 'assistant_message'
+                            and event['content'] == 'The finished draft.' for event in events))
+
     def test_resume_uses_actual_generated_prefix_and_restores_reflection_episode(self):
         self.manifest([self.session()])
         client = FakeClient(['First genuine fake output.', 'Second genuine fake output.', 'Third genuine fake output.'])

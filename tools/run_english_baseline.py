@@ -15,9 +15,10 @@ FIXTURE = evaluation.ROOT / 'evaluations/english_conversation/baseline.json'
 def _summary(session, state):
     turns = state['turns']
     final = turns[-1] if turns else {}
-    calls = [call for call in state['calls'] if call['turn'] == len(turns)]
+    reached_final = len(turns) == len(session['turns'])
+    calls = [call for call in state['calls'] if reached_final and call['turn'] == len(turns)]
     completed = (
-        len(turns) == len(session['turns']) and final.get('status') == 'returned'
+        reached_final and final.get('status') == 'returned'
         and any(call['stage'] == 'actor' and call['status'] == 'returned' for call in calls)
     )
     attempts = [
@@ -29,7 +30,7 @@ def _summary(session, state):
     events = state['snapshot']['databases']['experience']['events']
     user_turns = [event['turn_id'] for event in events if event['event_type'] == 'user_message'
                   and event['event_class'] == 'observed']
-    final_turn_id = user_turns[len(turns) - 1] if completed and len(user_turns) >= len(turns) else None
+    final_turn_id = user_turns[len(turns) - 1] if reached_final and len(user_turns) >= len(turns) else None
     tool_events = []
     if final_turn_id:
         for event in events:
@@ -54,21 +55,27 @@ def _summary(session, state):
         'actor_model_digest': digest,
         'status': 'completed' if completed else 'incomplete',
         'final_answer': final.get('answer') if completed else None,
-        'final_turn_tool_attempts': attempts if completed else [],
-        'final_turn_tool_dispatch_log': final.get('tools', []) if completed else [],
+        'final_mode': final.get('mode', 'chat'),
+        'final_reply_recorded': bool(final_turn_id and any(
+            event['turn_id'] == final_turn_id and event['event_type'] == 'assistant_message'
+            and event['event_class'] == 'observed' for event in events)),
+        'final_turn_tool_attempts': attempts,
+        'final_turn_tool_dispatch_log': final.get('tools', []) if reached_final else [],
         'final_turn_tool_events': tool_events,
         'inference_errors': [call.get('error') for call in state['calls'] if call['status'] == 'error'],
         'calls': len(state['calls']),
     }
 
 
-def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='', num_ctx=None):
+def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='', num_ctx=None,
+        final_mode='chat', scenarios=()):
     """Preserve full turns and raw requests via the existing actor evaluator."""
     if not 1 <= timeout <= 120:
         raise ValueError('Timeout must be between 1 and 120 seconds.')
     output = Path(output).resolve()
     _, manifest = evaluation.load_manifest(FIXTURE)
-    sessions = [item for item in manifest['sessions'] if split in ('all', item['split'])]
+    sessions = [item for item in manifest['sessions']
+                if split in ('all', item['split']) and (not scenarios or item['scenario'] in scenarios)]
     if not sessions:
         raise ValueError('Select all, dev, or holdout.')
     if output.exists() and any(output.iterdir()):
@@ -92,6 +99,7 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
         'timeout_seconds': timeout,
         'context_tokens': num_ctx,
         'reply_path': 'production',
+        'final_mode': final_mode,
         'system_note': system_note,
         'cases': [],
     }
@@ -104,7 +112,8 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
         for session in sessions:
             state = evaluation.run_session(FIXTURE, session['id'], output_dir=output,
                                            live=live, turn_count=len(session['turns']),
-                                           production_reply=True, num_ctx=num_ctx, system_note=system_note)
+                                           production_reply=True, num_ctx=num_ctx, system_note=system_note,
+                                           final_mode=final_mode)
             if live:
                 report['cases'].append(_summary(session, state))
             else:
@@ -124,11 +133,15 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--timeout', type=float, default=25)
     parser.add_argument('--num-ctx', type=int, help='Use one context size for every inference role.')
+    parser.add_argument('--final-mode', choices=('chat', 'draft'), default='chat')
+    parser.add_argument('--scenario', action='append',
+                        choices=('correction', 'responsibility', 'measurement', 'return_to_topic'))
     parser.add_argument('--system-note-file', type=Path, help='Optional evaluation-only addition to the system prompt.')
     args = parser.parse_args()
     note = args.system_note_file.read_text(encoding='utf-8').strip() if args.system_note_file else ''
     report = run(args.output_dir, live=args.live, split=args.split, seed=args.seed,
-                 timeout=args.timeout, system_note=note, num_ctx=args.num_ctx)
+                 timeout=args.timeout, system_note=note, num_ctx=args.num_ctx,
+                 final_mode=args.final_mode, scenarios=args.scenario or ())
     for case in report['cases']:
         print(case['id'], case['status'])
     raise SystemExit(int(any(case['status'] == 'incomplete' or case.get('inference_errors')

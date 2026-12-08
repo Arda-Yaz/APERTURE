@@ -43,12 +43,15 @@ class Input(BaseModel):
 class RunRequest(Input):
     session_id: Identifier | None = None
     message: Annotated[str, StringConstraints(max_length=16000)] = ""
+    mode: Literal["chat", "draft"] = "chat"
     goal_id: Identifier | None = None
     goal_action: Literal["resume", "run"] | None = None
     cycles: Annotated[int, Field(ge=1, le=3)] | None = None
 
     @model_validator(mode="after")
     def validate_action(self):
+        if self.mode == "draft" and self.goal_id is not None:
+            raise ValueError("Draft mode cannot execute a goal.")
         if (self.goal_id is None) != (self.goal_action is None):
             raise ValueError("A goal action requires an exact goal ID.")
         if (self.cycles is not None) != (self.goal_action == "run"):

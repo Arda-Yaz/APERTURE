@@ -47,6 +47,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   const [search, setSearch] = useState('')
   const [showExperienceSearch, setShowExperienceSearch] = useState(false)
   const [text, setText] = useState('')
+  const [draftMode, setDraftMode] = useState(false)
   const [response, setResponse] = useState(0)
   const [offset, setOffset] = useState(0)
   const [trackRun, setTrackRun] = useState(false)
@@ -79,16 +80,17 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
 
   const reply = detail.data?.replies[response] ?? detail.data?.replies[0]
   async function send() {
-    if (!text.trim() || !composerEnabled) return
-    if (await runner.start({ message: text, ...(liveSession ? { session_id: liveSession } : {}) })) {
+    if (!text.trim() || !composerEnabled || runner.isBusy) return
+    if (await runner.start({ message: text, ...(draftMode ? { mode: 'draft' } : {}), ...(liveSession ? { session_id: liveSession } : {}) })) {
       setTrackRun(true)
       setText('')
+      setDraftMode(false)
     }
   }
   return <>
     <PageHeading title="Conversations" description="Inspect a turn and trace the evidence supplied to APERTURE.">
       <Button aria-expanded={showExperienceSearch} aria-controls="experience-search" onClick={() => setShowExperienceSearch(value => !value)}><Search size={17} /> Search history</Button>
-      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setTrackRun(false); setRestoreDraft(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
+      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setDraftMode(false); setTrackRun(false); setRestoreDraft(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
     </PageHeading>
     <div id="experience-search" hidden={!showExperienceSearch}>{showExperienceSearch && <ExperienceSearch revision={revision} episode={selected} onSource={() => setTrackRun(false)} />}</div>
     <div className="conversation-grid">
@@ -130,7 +132,10 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
         {composerEnabled && <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
           {runner.error && <div className="form-error" role="alert">{runner.error}</div>}
           <div><textarea rows={2} aria-label="Message APERTURE" placeholder="Message APERTURE…" maxLength={16000} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!runner.isBusy) void send() } }} /><Button type="submit" variant="primary" size="icon" aria-label="Send message" disabled={!text.trim() || runner.isBusy}><ArrowUp size={18} /></Button></div>
-          <small>Enter to send · Shift+Enter for a new line</small>
+          <span className="flex flex-wrap items-center gap-2">
+            <Button variant={draftMode ? 'primary' : 'quiet'} aria-pressed={draftMode} disabled={runner.isBusy} onClick={() => setDraftMode(!draftMode)}>Write draft</Button>
+            <small>{draftMode ? 'Next reply uses chat context without tools or automatic memory updates.' : 'Enter to send · Shift+Enter for a new line'}</small>
+          </span>
         </form>}
       </Panel>
       <Panel title={<><Fingerprint size={17} /> Cognitive inspector</>} className="conversation-inspector">

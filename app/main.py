@@ -1,6 +1,6 @@
 from functools import partial
 
-from llm import chat as actor_chat, MODEL
+from llm import chat as actor_chat, draft as actor_draft, MODEL
 from config import resolved_inference_settings
 from permissions import MODE
 from goal_execution import run_goal
@@ -180,7 +180,11 @@ def prepare_turn(user_input: str, *, expected_goal_id: str | None = None):
     return None, None, True
 
 
-def execute_turn(messages, user_input: str, goal_id: str | None):
+def execute_turn(messages, user_input: str, goal_id: str | None, *, mode: str = 'chat'):
+    if mode == 'draft':
+        if goal_id is not None:
+            raise ValueError('Draft mode cannot execute a goal.')
+        return actor_draft(messages, user_input)
     messages.append({'role': 'user', 'content': user_input})
     if goal_id is not None and user_input.strip().split()[1] == 'run':
         return run_goal(messages, persistent_goal_id=goal_id,
@@ -233,7 +237,15 @@ def main():
                 break
 
             try:
-                status, execution_goal_id, execute = prepare_turn(user_input)
+                parts = user_input.strip().split(maxsplit=1)
+                mode = 'draft' if parts[:1] == ['/draft'] else 'chat'
+                if mode == 'draft':
+                    if len(parts) == 1:
+                        raise ValueError('Usage: /draft <request>')
+                    user_input = parts[1]
+                    status, execution_goal_id, execute = None, None, True
+                else:
+                    status, execution_goal_id, execute = prepare_turn(user_input)
             except ValueError as exc:
                 print(f"\nAPERTURE > {exc}\n")
                 continue
@@ -248,7 +260,7 @@ def main():
                 flush=True,
             )
 
-            answer = execute_turn(messages, user_input, execution_goal_id)
+            answer = execute_turn(messages, user_input, execution_goal_id, mode=mode)
 
             print(answer)
             print()

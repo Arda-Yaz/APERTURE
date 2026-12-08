@@ -305,6 +305,14 @@ class WebApiTests(unittest.TestCase):
         response = client.post("/api/runs", headers=headers, json={"message": "Record this"})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json(), {"session_id": "opaque-session", "run_id": "run-1"})
+        self.assertEqual(self.runtime.started[-1]["mode"], "chat")
+        response = client.post("/api/runs", headers=headers, json={"message": "/memory approve example", "mode": "draft"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.runtime.started[-1]["mode"], "draft")
+        self.assertEqual(self.runtime.started[-1]["message"], "/memory approve example")
+        for invalid in ({"message": "Draft this", "mode": "draft", "goal_id": "goal", "goal_action": "resume"},
+                        {"message": "Draft this", "mode": "invalid"}, {"mode": "draft", "message": " "}):
+            self.assertEqual(client.post("/api/runs", headers=headers, json=invalid).status_code, 422)
         sse = "/api/runs/opaque-session/run-1/events"
         response = client.get(sse, headers={"Last-Event-ID": "1"})
         self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))

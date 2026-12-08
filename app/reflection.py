@@ -1420,6 +1420,7 @@ def maybe_reflect(
     evidence_events = (
         get_recent_observed_message_events(
             limit=6,
+            include_drafts=False,
         )
     )
 
@@ -1626,6 +1627,7 @@ def maybe_consolidate_self_state(
     evidence_events = (
         get_recent_observed_message_events(
             limit=2,
+            include_drafts=False,
         )
     )
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { key, post } from './api'
 
 type RunPointer = { session_id: string; run_id: string }
-type RunRequest = { session_id?: string; message: string; goal_id?: string; goal_action?: 'resume' | 'run'; cycles?: number }
+type RunRequest = { session_id?: string; message: string; mode?: 'chat' | 'draft'; goal_id?: string; goal_action?: 'resume' | 'run'; cycles?: number }
 type RunEvent = {
   id: number; type: string;
   data: { episode_id?: string; turn_id?: string; message?: string; answer?: string; tool?: string; target?: string; preview?: string; permission_id?: string; allowed?: boolean; status?: string }

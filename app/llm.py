@@ -531,6 +531,8 @@ def _postprocess_answer(
     used_action_tool: bool,
     memory_operation_used: bool,
 ):
+    messages = [message for message in messages
+                if not isinstance(message, dict) or not message.get('_aperture_draft')]
     # --------------------------------------------------------
     # REFLECTION
     # --------------------------------------------------------
@@ -829,6 +831,53 @@ def _tool_result_status(result, tool_name=None) -> str:
         if not match or int(match.group(1)) != 0:
             return "error"
     return "ok"
+
+
+def draft(messages, request: str) -> str:
+    """Draft text in the current conversation without an action or cognition pass."""
+    if not request.strip():
+        raise ValueError('Enter a draft request.')
+    turn_id = start_turn(request, mode='draft')
+    messages.append({'role': 'user', 'content': request, '_aperture_draft': True})
+    working = [{
+        'role': 'system',
+        'content': 'Write the requested draft directly in chat. Use the current conversation '
+                   'as context and follow the requested form and speaker. Preserve supplied facts '
+                   'and uncertainty. Return only the requested wording. You have no tools and '
+                   'cannot perform or confirm external actions.',
+    }]
+    working.extend({'role': item['role'], 'content': item['content']} for item in messages
+                   if item.get('role') in {'user', 'assistant'})
+
+    reason = 'Draft stopped after two incomplete responses.'
+    for attempt in range(2):
+        if run_cancelled():
+            reason = RUN_STOPPED
+            break
+        try:
+            prepared = prepare_actor_messages(working, tools=[])
+            response = ollama_chat(model=MODEL, messages=prepared, tools=[], think=True,
+                                   options=ACTOR_OPTIONS)
+        except ActorContextError as exc:
+            reason = 'Draft stopped: ' + str(exc)
+            break
+        except InferenceError as exc:
+            reason = RUN_STOPPED if run_cancelled() else 'Draft failed: ' + str(exc)
+            break
+        if run_cancelled():
+            reason = RUN_STOPPED
+            break
+        reply = plain_message(response.message)
+        answer = (reply.get('content') or '').strip()
+        if (answer and not reply.get('tool_calls')
+                and getattr(response, 'done_reason', None) not in {'length', 'max_tokens'}):
+            record_assistant_message(turn_id, answer, mode='draft')
+            messages.append({'role': 'assistant', 'content': answer, '_aperture_draft': True})
+            return answer
+        if attempt == 0:
+            working.append({'role': 'system', 'content': 'Return a complete draft as visible text.'})
+    record_turn_stopped(turn_id, reason=reason)
+    return reason
 
 
 # ============================================================

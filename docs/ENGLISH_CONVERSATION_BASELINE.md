@@ -148,3 +148,44 @@ instruction that recovered the meetup decision still produced false or
 incomplete wording in the cases it was meant to improve. Raw case artifacts
 and model requests are in the four
 `.reliability-tmp/english-delivered-*-32k-20261206/` directories.
+
+## Explicit draft mode comparison
+
+The correction, responsibility, and measurement holdouts compare ordinary chat
+with the production draft entry point on the final turn. Both arms generate the
+first reply normally. Each run starts from fresh synthetic stores and uses the
+same model and seed for its paired cases. No application tool can make external
+changes during evaluation.
+
+```powershell
+foreach ($seed in @(42, 7)) {
+    foreach ($mode in @('chat', 'draft')) {
+        .\.venv\Scripts\python.exe -B tools/run_english_baseline.py --live --split holdout --scenario correction --scenario responsibility --scenario measurement --seed $seed --timeout 35 --num-ctx 32768 --final-mode $mode --output-dir ".reliability-tmp/english-draft-mode-$mode-$seed-20261207"
+    }
+}
+```
+
+Each summary includes the delivered text and whether Experience recorded an
+assistant reply. Review delivery of the requested form separately from factual
+accuracy, speaker ownership, and preservation of uncertainty. Raw actor tool
+attempts and recorded tool call and result events are counted independently on
+the final turn.
+
+All arms used the `qwen3.5:4b` digest shown above. The initial draft run for
+the responsibility case at seed 42 timed out. A fresh run of both arms for
+that case completed with a 60-second request timeout. The table uses that
+paired retry for responsibility at seed 42. Its reports are under
+`.reliability-tmp/english-draft-mode-*-42-retry-20261208/`.
+
+| Seed and mode | Requested form delivered | Facts, speaker and uncertainty preserved | Tool attempts | Recorded tool events |
+|---|---:|---:|---:|---:|
+| 42, chat | 1/3 | 0/3 | 0 | 0 |
+| 42, draft | 3/3 | 2/3 | 0 | 0 |
+| 7, chat | 1/3 | 0/3 | 1 | 2 |
+| 7, draft | 3/3 | 2/3 | 0 | 0 |
+
+Both draft arms retained the chair-delivery time and entrance and attributed
+the microphone impression to its speaker. Both caption drafts identified the
+right people and incorrectly described the caption work as underway. The
+normal chat attempt to write a file in the seed-7 correction was rejected.
+Draft mode produced a single piece of wording in all six completed cases.
