@@ -113,10 +113,11 @@ def measure_file_roles(classify, controller):
             common = {'event_class': 'observed', 'turn_id': 'synthetic-turn', 'episode_id': 'synthetic-episode'}
             ref = f'result{index}'
             evidence.add(
-                dict(common, id=f'call{index}', seq=2 * index, event_type='tool_call',
+                dict(common, id=f'call{index}', seq=2 * index, event_type='tool_call', actor='aperture',
                      metadata={'tool_name': tool, 'arguments': {'path': path}}),
-                dict(common, id=ref, seq=2 * index + 1, event_type='tool_result',
-                     content='Synthetic tool output.', metadata={'tool_name': tool, 'status': 'ok'}),
+                dict(common, id=ref, seq=2 * index + 1, event_type='tool_result', actor='tool',
+                     content='Synthetic tool output.',
+                     metadata={'tool_name': tool, 'status': 'ok', 'call_event_id': f'call{index}'}),
             )
             refs.append(ref)
         raw = []
