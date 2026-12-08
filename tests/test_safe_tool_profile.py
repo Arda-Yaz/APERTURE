@@ -60,6 +60,21 @@ class SafeToolProfileTests(unittest.TestCase):
         self.assertTrue({'discover_workspace', 'read_source', 'search_memory'} <= names)
         self.assertFalse(names & permissions.HOST_TOOLS)
 
+    def test_self_memory_dispatch_matches_the_advertised_turn_tools(self):
+        for request, offered in (('Tell me about your workflow.', False),
+                                 ('Remember that you prefer a quiet workspace.', True)):
+            with self.subTest(request=request):
+                effect = Mock(return_value='Synthetic self-memory result.')
+                with (patch.dict(llm.TOOL_MAP, {'save_self_memory': effect}),
+                      patch.object(llm, 'ollama_chat', side_effect=[
+                          response(calls=[('save_self_memory', {'content': 'I prefer a quiet workspace.'})]),
+                          response('Synthetic answer.'),
+                      ]) as actor):
+                    llm.chat([{'role': 'user', 'content': request}])
+                names = {tool.__name__ for tool in actor.call_args_list[0].kwargs['tools']}
+                self.assertEqual('save_self_memory' in names, offered)
+                self.assertEqual(effect.call_count, int(offered))
+
     def test_forged_host_call_is_denied_before_prompt_or_effect(self):
         for name, args in (
             ('run_terminal', {'command': 'synthetic command'}),
@@ -73,11 +88,11 @@ class SafeToolProfileTests(unittest.TestCase):
                 with patch.dict(llm.TOOL_MAP, {name: effect}), \
                         patch.object(llm, 'ollama_chat', side_effect=[
                             response(calls=[(name, args)]), response('Operation was denied.')]), \
-                        patch.object(permissions, 'ask') as ask:
+                        patch.object(llm, 'check_permission', return_value=True) as authorize:
                     answer = llm.chat([{'role': 'user', 'content': 'Synthetic denied request'}])
                 self.assertIn('denied', answer.lower())
                 effect.assert_not_called()
-                ask.assert_not_called()
+                authorize.assert_not_called()
 
     def test_scoped_tools_require_structured_workspace_root(self):
         inside = str(self.root)

@@ -14,6 +14,7 @@ install_guards()
 import experience  # noqa: E402
 import llm  # noqa: E402
 import memory  # noqa: E402
+import permissions  # noqa: E402
 from task_controller import Assessment  # noqa: E402
 
 
@@ -155,6 +156,7 @@ class ActorMemorySourceTests(unittest.TestCase):
         with patch.object(llm, "_select_memory_ids", return_value=[]), \
                 patch.object(llm, "ollama_chat", side_effect=[response(calls=calls), response("The note says blue.")]), \
                 patch.object(llm, "assess_task", side_effect=assess), \
+                patch.object(permissions, "MODE", "AUTONOMOUS"), \
                 patch.object(llm, "check_permission", return_value=True), \
                 patch.dict(llm.TOOL_MAP, {"read_file": lambda path: "blue"}), \
                 patch.object(llm, "maybe_reflect", return_value=None):

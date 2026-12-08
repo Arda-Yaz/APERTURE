@@ -328,14 +328,20 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
         self.assertIn('absent claim', recorded['reason'])
 
     def test_environmental_tool_denied_and_original_tool_schema_logged(self):
+        import permissions
+
         self.manifest([self.session()])
         call = {'role': 'assistant', 'content': '', 'tool_calls': [
             {'function': {'name': 'run_terminal', 'arguments': {'command': 'never execute'}}}]}
-        state = evaluation.run_session(self.manifest_path, 'test', live=True,
-            output_dir=self.output, client=FakeClient([call, 'The evaluation blocked that tool.']))
-        tool = state['turns'][0]['tools'][0]
-        self.assertEqual(tool['status'], 'denied')
-        self.assertEqual(tool['tool'], 'run_terminal')
+        with patch.object(permissions, 'MODE', 'MEMORY_ASSISTANT'):
+            state = evaluation.run_session(self.manifest_path, 'test', live=True,
+                output_dir=self.output, client=FakeClient([call, 'The evaluation blocked that tool.']))
+        self.assertEqual(state['turns'][0]['tools'], [])
+        events = state['snapshot']['databases']['experience']['events']
+        result, = [event for event in events if event['event_type'] == 'tool_result']
+        metadata = json.loads(result['metadata_json'])
+        self.assertEqual(metadata['status'], 'permission_denied')
+        self.assertEqual(metadata['tool_name'], 'run_terminal')
         schemas = state['calls'][0]['request']['tools']
         self.assertNotIn('run_terminal', [schema['function']['name'] for schema in schemas])
         self.assertTrue(any(call['stage'] == 'task_controller' for call in state['calls']))

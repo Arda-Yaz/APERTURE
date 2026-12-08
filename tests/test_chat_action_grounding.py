@@ -16,6 +16,7 @@ import goals
 import llm
 import main
 import memory
+import permissions
 import task_controller
 from inference import InferenceError
 
@@ -52,6 +53,7 @@ class ChatActionGroundingTests(unittest.TestCase):
         ):
             stack.enter_context(patch.object(module, '_STORE', value))
         stack.enter_context(patch.object(experience, '_CURRENT_EPISODE_ID', None))
+        stack.enter_context(patch.object(permissions, 'MODE', 'AUTONOMOUS'))
         stack.enter_context(patch.object(llm, 'maybe_reflect', return_value=None))
         self.read = Mock(return_value='Original synthetic file content')
         stack.enter_context(patch.dict(llm.TOOL_MAP, {'read_file': self.read}))

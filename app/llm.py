@@ -162,7 +162,7 @@ def _select_memory_ids(*, query, recent_dialogue, candidates, limit):
 # TOOL AVAILABILITY
 # ============================================================
 
-BASE_TOOLS = [
+TOOL_DEFINITIONS = (
     discover_workspace,
     read_source,
     search_workspace,
@@ -179,7 +179,10 @@ BASE_TOOLS = [
     search_experience,
     forget_memory,
     recall_recent_activity,
-]
+    save_self_memory,
+)
+
+TOOL_MAP = {tool.__name__: tool for tool in TOOL_DEFINITIONS}
 
 
 def should_expose_self_memory_tool(
@@ -295,63 +298,12 @@ def should_expose_self_memory_tool(
     return False
 
 
-def get_tools_for_goal(
-    goal: str,
-):
-    tools = list(
-        BASE_TOOLS
-    )
-
-    if should_expose_self_memory_tool(
-        goal
-    ):
-        tools.append(
-            save_self_memory
-        )
-
-    return [tool for tool in tools if tool_enabled(tool.__name__)]
-
-
-TOOL_MAP = {
-    "discover_workspace": discover_workspace,
-    "read_source": read_source,
-    "search_workspace": search_workspace,
-    "snapshot_text": snapshot_text,
-    "create_text": create_text,
-    "update_text": update_text,
-    "list_directory":
-        list_directory,
-
-    "read_file":
-        read_file,
-
-    "write_file":
-        write_file,
-
-    "open_app":
-        open_app,
-
-    "run_terminal":
-        run_terminal,
-
-    "save_memory":
-        save_memory,
-
-    "search_memory":
-        search_memory,
-
-    "search_experience":
-        search_experience,
-
-    "forget_memory":
-        forget_memory,
-
-    "recall_recent_activity":
-        recall_recent_activity,
-
-    "save_self_memory":
-        save_self_memory,
-}
+def get_tools_for_goal(goal: str):
+    return [
+        tool for tool in TOOL_DEFINITIONS
+        if tool_enabled(tool.__name__)
+        and (tool is not save_self_memory or should_expose_self_memory_tool(goal))
+    ]
 
 
 NON_ACTION_TOOLS = {
@@ -928,23 +880,11 @@ def chat(
     if run_cancelled():
         return stop_incomplete(RUN_STOPPED)
 
-    available_tools = (
-        get_tools_for_goal(
-            goal
-        )
-    )
-
+    available_tools = get_tools_for_goal(goal)
+    turn_tools = {tool.__name__: TOOL_MAP[tool.__name__] for tool in available_tools}
     if goal_store is not None:
         available_tools.append(checkpoint_goal)
-    turn_tools = dict(TOOL_MAP)
-    if goal_store is not None:
         turn_tools['checkpoint_goal'] = checkpoint_goal
-
-    self_memory_tool_allowed = (
-        should_expose_self_memory_tool(
-            goal
-        )
-    )
 
     # Agent'ın iç çalışma geçmişi.
     # Tool sonuçları ve controller mesajları
@@ -1173,7 +1113,7 @@ def chat(
             blocked = None
             if goal_store is not None:
                 blocked = goal_store.replay_block(persistent_goal_id, tool_name, argument_dict)
-            if tool_name == "save_self_memory" and not self_memory_tool_allowed:
+            if tool_name == "save_self_memory" and tool_name not in turn_tools:
                 result = "TOOL_ERROR: save_self_memory requires an explicit user request."
                 result_status = "blocked"
             elif tool_name in {'create_text', 'update_text'} and goal_store is None:
@@ -1181,8 +1121,10 @@ def chat(
             elif blocked:
                 result, result_status = blocked, "blocked"
             elif tool_name not in turn_tools:
-                result = f"TOOL_ERROR: Unknown tool: {tool_name}"
-                result_status = "rejected"
+                if tool_name in TOOL_MAP:
+                    result, result_status = "Permission denied: tool is unavailable for this turn.", "permission_denied"
+                else:
+                    result, result_status = f"TOOL_ERROR: Unknown tool: {tool_name}", "rejected"
             elif not isinstance(arguments, dict):
                 result = "TOOL_ERROR: Arguments must be an object."
                 result_status = "rejected"

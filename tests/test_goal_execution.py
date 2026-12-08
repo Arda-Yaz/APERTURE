@@ -16,6 +16,7 @@ import memory
 import goals
 import goal_execution as execution
 import llm
+import permissions
 from task_controller import Assessment
 import task_controller
 import main
@@ -41,6 +42,7 @@ class ExecutionTests(unittest.TestCase):
                                     (memory, '_STORE', memory.MemoryStore(self.root / 'memory.db')),
                                     (experience, '_STORE', self.events),
                                     (experience, '_CURRENT_EPISODE_ID', None),
+                                    (permissions, 'MODE', 'AUTONOMOUS'),
                                     (llm, 'ENABLE_DYNAMIC_SELF', False),
                                     (llm, 'ENABLE_RELATIONSHIP', False)]:
             self.stack.enter_context(patch.object(module, name, value))

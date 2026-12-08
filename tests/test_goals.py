@@ -16,6 +16,7 @@ import experience
 import memory
 import goals
 import llm
+import permissions
 from task_controller import Assessment
 import main
 
@@ -40,6 +41,7 @@ class GoalTests(unittest.TestCase):
         self.stack.enter_context(patch.object(experience, '_STORE', experience.ExperienceStore(self.root / 'experience.db')))
         self.stack.enter_context(patch.object(memory, '_STORE', memory.MemoryStore(self.root / 'memory.db')))
         self.stack.enter_context(patch.object(experience, '_CURRENT_EPISODE_ID', None))
+        self.stack.enter_context(patch.object(permissions, 'MODE', 'AUTONOMOUS'))
         self.stack.enter_context(patch.object(llm, 'inject_runtime_context', side_effect=lambda messages, **kw: list(messages)))
         self.stack.enter_context(patch.object(llm, 'maybe_reflect', return_value=None))
         self.stack.enter_context(patch.object(llm, 'ENABLE_DYNAMIC_SELF', False))
