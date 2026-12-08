@@ -232,6 +232,7 @@ textarea { min-width: 0; width: 100%; color: var(--text); background: var(--bg);
 .goal-controls { flex-wrap: wrap; }
 .goal-dialog-objective { max-height: 30vh; overflow: auto; }
 .goal-dialog-actions { flex-wrap: wrap; }
+.goal-resume-details { max-height: 35vh; overflow: auto; }
 .dialog-overlay { position: fixed; inset: 0; z-index: 10; background: #020a14bf; }
 .dialog-content { position: fixed; z-index: 11; left: 50%; top: 50%; width: min(425px, calc(100% - 30px)); transform: translate(-50%, -50%); padding: 17px; background: var(--surface); border: 1px solid #416588; border-radius: 12px; box-shadow: 0 16px 50px #01081292; }
 .dialog-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; font-size: 16px; font-weight: 680; }

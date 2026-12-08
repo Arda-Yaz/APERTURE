@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowRight, Box, Flag, Gauge, Play, Settings2, ShieldCheck, Upload } from 'lucide-react'
 import { endpoint, key, post, useApi, type Evaluation, type Goal, type GoalAction, type Rows, type SettingsData } from './api'
 import { Badge, badgeTone, Button, date, Definition, Dialog, Facts, Feedback, Id, label, LinkLine, PageHeading, Pagination, Panel, Select, State } from './components'
@@ -13,6 +13,10 @@ type GoalDetail = {
   goal: Goal; actions: GoalAction[]; evidence_episodes: Record<string, string>; resolvable_action_ids: string[]
 }
 
+type GoalExecution = { goalId: string } & (
+  { kind: 'resume'; instruction: string } | { kind: 'run'; cycles: string }
+)
+
 const goalPageSize = 24
 
 export function Goals({ route, revision, runner, refresh }: { route: Route; revision: number; runner: Runner; refresh: () => void }) {
@@ -22,21 +26,26 @@ export function Goals({ route, revision, runner, refresh }: { route: Route; revi
   const detail = useApi<GoalDetail>(selected ? '/goals/' + key(selected) : null, revision)
   const goalDetail = detail.data?.goal.id === selected ? detail.data : undefined
   const goal = goalDetail?.goal
-  const [action, setAction] = useState<{ kind: 'resume' | 'run'; goal: Goal }>()
+  const [action, setAction] = useState<GoalExecution>()
   const [change, setChange] = useState<GoalChange>()
   const [objective, setObjective] = useState('')
   const [saving, setSaving] = useState(false)
   const [changeError, setChangeError] = useState('')
-  const [cycles, setCycles] = useState('1')
-  const [instruction, setInstruction] = useState('')
   const run = runner.run?.request.goal_id === selected ? runner.run : undefined
   const unfinished = goal?.status === 'active' || goal?.status === 'paused'
   const disabled = runner.isBusy || saving
+  const latestResult = goalDetail?.actions.filter(item => item.result_event_id).at(-1)
+  const unresolved = goalDetail?.actions.filter(item => goalDetail.resolvable_action_ids.includes(item.id)) ?? []
+
+  useEffect(() => { setAction(undefined) }, [selected])
 
   async function execute() {
-    if (!action) return
-    if (await runner.start({ goal_id: action.goal.id, goal_action: action.kind, message: instruction, ...(action.kind === 'run' ? { cycles: Number(cycles) } : {}) })) {
-      setAction(undefined)
+    if (!action || action.goalId !== goal?.id || !unfinished || disabled) return
+    const payload = action.kind === 'resume'
+      ? { goal_id: action.goalId, goal_action: action.kind, message: action.instruction }
+      : { goal_id: action.goalId, goal_action: action.kind, message: '', cycles: Number(action.cycles) }
+    if (await runner.start(payload)) {
+      setAction(current => current === action ? undefined : current)
     }
   }
 
@@ -115,17 +124,38 @@ export function Goals({ route, revision, runner, refresh }: { route: Route; revi
             {goal.status === 'active' && <Button disabled={disabled} onClick={() => openChange({ kind: 'pause', goal })}>Pause</Button>}
             <Button disabled={disabled} onClick={() => openChange({ kind: 'complete', goal })}>Complete</Button>
             <Button disabled={disabled} onClick={() => openChange({ kind: 'cancel', goal })}>Cancel goal</Button>
-            {goal.status === 'active' && <Button disabled={disabled} onClick={() => setAction({ kind: 'run', goal })}><Play size={15} /> Run cycles</Button>}
-            <Button variant="primary" disabled={disabled} onClick={() => setAction({ kind: 'resume', goal })}><Play size={15} /> Resume goal</Button>
+            {goal.status === 'active' && <Button disabled={disabled} onClick={() => setAction({ kind: 'run', goalId: goal.id, cycles: '1' })}><Play size={15} /> Run cycles</Button>}
+            <Button variant="primary" disabled={disabled} onClick={() => setAction({ kind: 'resume', goalId: goal.id, instruction: goal.next_action ?? '' })}><Play size={15} /> Resume goal</Button>
           </div>}
         </div>}
       </Panel>
     </div>
-    {action && <Dialog title={action.kind === 'run' ? 'Run goal cycles?' : 'Resume this goal?'} description="Tool permissions apply throughout execution." onClose={() => { if (!runner.starting) setAction(undefined) }}>
-      <p className="record-content goal-dialog-objective">{action.goal.objective}</p>
-      {action.kind === 'run' ? <label className="dialog-field">Execution cycles <Select title="Execution cycles" value={cycles} onChange={setCycles} options={[[ '1', '1 cycle' ], [ '2', '2 cycles' ], [ '3', '3 cycles' ]]} /></label> : <label className="dialog-field">Optional instruction<textarea value={instruction} rows={3} maxLength={16000} onChange={event => setInstruction(event.target.value)} /></label>}
+    {action && goal && action.goalId === goal.id && unfinished && <Dialog title={action.kind === 'run' ? 'Run goal cycles?' : 'Resume this goal?'} description="Tool permissions apply throughout execution." onClose={() => { if (!runner.starting) setAction(undefined) }}>
+      <p className="record-content goal-dialog-objective">{goal.objective}</p>
+      {action.kind === 'run'
+        ? <label className="dialog-field">Execution cycles <Select title="Execution cycles" value={action.cycles} onChange={cycles => setAction({ ...action, cycles })} options={[[ '1', '1 cycle' ], [ '2', '2 cycles' ], [ '3', '3 cycles' ]]} /></label>
+        : <>
+          <div className="goal-resume-details">
+            {latestResult && <Definition title="Latest recorded tool result">
+              <p>{label(latestResult.tool_name)} · {label(latestResult.status)}</p>
+              {actionEvidence('Open tool result', latestResult.result_event_id)}
+            </Definition>}
+            {!!unresolved.length && <Definition title="Actions to review">
+              {unresolved.map(item => <div className="goal-action" key={item.id}>
+                <div><strong>{label(item.tool_name)}</strong><Badge tone={badgeTone(item.status)}>{label(item.status)}</Badge></div>
+                {actionEvidence('Open tool call', item.call_event_id)}
+                {actionEvidence('Open tool result', item.result_event_id)}
+                <Button disabled={disabled} onClick={() => { setAction(undefined); openChange({ kind: 'resolve', goal, action: item }) }}>Resolve action</Button>
+              </div>)}
+            </Definition>}
+          </div>
+          <label className="dialog-field">Resume instruction (optional)
+            {goal.next_action && <small className="muted">Prefilled from the model’s recorded next step.</small>}
+            <textarea value={action.instruction} rows={3} maxLength={16000} disabled={runner.starting} onChange={event => setAction({ ...action, instruction: event.target.value })} />
+          </label>
+        </>}
       {runner.error && <p className="form-error" role="alert">{runner.error}</p>}
-      <div className="dialog-actions"><Button disabled={runner.starting} onClick={() => setAction(undefined)}>Cancel</Button><Button disabled={runner.starting} variant="primary" onClick={() => void execute()}>{runner.starting ? 'Starting…' : 'Start execution'}</Button></div>
+      <div className="dialog-actions"><Button disabled={runner.starting} onClick={() => setAction(undefined)}>Cancel</Button><Button disabled={disabled} variant="primary" onClick={() => void execute()}>{runner.starting ? 'Starting…' : 'Start execution'}</Button></div>
     </Dialog>}
     {change && <Dialog
       title={change.kind === 'create' ? 'Create a goal' : change.kind === 'resolve' ? 'Resolve this action' : label(change.kind) + ' this goal?'}

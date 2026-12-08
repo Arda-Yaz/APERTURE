@@ -22,6 +22,10 @@ an actor turn bound to that goal. Ordinary conversation stays independent; use
 completion; an actor answer or controller verdict cannot complete a persistent goal.
 On restart, APERTURE prints a bounded unfinished-work summary and waits for input.
 
+In the web workspace, **Resume goal** opens a review showing the recorded
+next step, the latest tool result and actions that need review. Edit or
+clear the suggested instruction before selecting **Start execution**.
+
 Goal identifiers, objective, lifecycle, timestamps, model-reported checkpoints,
 planned next work, tool outcomes, and Experience call/result references survive
 restart. Conversation working messages and experimental session state do not.
