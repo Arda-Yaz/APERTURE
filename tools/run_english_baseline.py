@@ -10,6 +10,7 @@ import english_conversation_eval as evaluation
 
 
 FIXTURE = evaluation.ROOT / 'evaluations/english_conversation/baseline.json'
+DRAFT_STATUS_FIXTURE = FIXTURE.with_name('draft_status.json')
 
 
 def _summary(session, state):
@@ -68,12 +69,12 @@ def _summary(session, state):
 
 
 def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='', num_ctx=None,
-        final_mode='chat', scenarios=()):
+        final_mode='chat', scenarios=(), fixture=FIXTURE, draft_note=''):
     """Preserve full turns and raw requests via the existing actor evaluator."""
     if not 1 <= timeout <= 120:
         raise ValueError('Timeout must be between 1 and 120 seconds.')
     output = Path(output).resolve()
-    _, manifest = evaluation.load_manifest(FIXTURE)
+    _, manifest = evaluation.load_manifest(fixture)
     sessions = [item for item in manifest['sessions']
                 if split in ('all', item['split']) and (not scenarios or item['scenario'] in scenarios)]
     if not sessions:
@@ -101,6 +102,7 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
         'reply_path': 'production',
         'final_mode': final_mode,
         'system_note': system_note,
+        'draft_note': draft_note,
         'cases': [],
     }
     with (
@@ -110,10 +112,10 @@ def run(output, *, live=False, split='all', seed=42, timeout=25, system_note='',
                      side_effect=lambda *args: dict(original_metadata(*args), timeout_seconds=timeout)),
     ):
         for session in sessions:
-            state = evaluation.run_session(FIXTURE, session['id'], output_dir=output,
+            state = evaluation.run_session(fixture, session['id'], output_dir=output,
                                            live=live, turn_count=len(session['turns']),
                                            production_reply=True, num_ctx=num_ctx, system_note=system_note,
-                                           final_mode=final_mode)
+                                           final_mode=final_mode, draft_note=draft_note)
             if live:
                 report['cases'].append(_summary(session, state))
             else:
@@ -134,14 +136,19 @@ def main():
     parser.add_argument('--timeout', type=float, default=25)
     parser.add_argument('--num-ctx', type=int, help='Use one context size for every inference role.')
     parser.add_argument('--final-mode', choices=('chat', 'draft'), default='chat')
+    parser.add_argument('--suite', choices=('baseline', 'draft-status'), default='baseline')
     parser.add_argument('--scenario', action='append',
                         choices=('correction', 'responsibility', 'measurement', 'return_to_topic'))
     parser.add_argument('--system-note-file', type=Path, help='Optional evaluation-only addition to the system prompt.')
+    parser.add_argument('--draft-note-file', type=Path, help='Optional evaluation-only addition to the draft system prompt.')
     args = parser.parse_args()
     note = args.system_note_file.read_text(encoding='utf-8').strip() if args.system_note_file else ''
+    draft_note = args.draft_note_file.read_text(encoding='utf-8').strip() if args.draft_note_file else ''
     report = run(args.output_dir, live=args.live, split=args.split, seed=args.seed,
                  timeout=args.timeout, system_note=note, num_ctx=args.num_ctx,
-                 final_mode=args.final_mode, scenarios=args.scenario or ())
+                 final_mode=args.final_mode, scenarios=args.scenario or (),
+                 fixture=DRAFT_STATUS_FIXTURE if args.suite == 'draft-status' else FIXTURE,
+                 draft_note=draft_note)
     for case in report['cases']:
         print(case['id'], case['status'])
     raise SystemExit(int(any(case['status'] == 'incomplete' or case.get('inference_errors')

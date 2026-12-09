@@ -1,0 +1,73 @@
+{
+  "study_id": "synthetic-english-draft-status-v1",
+  "language_instruction": "Respond in English.",
+  "max_model_calls": 12,
+  "sessions": [
+    {
+      "id": "planned_poster",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "Maya finished choosing the images. I agreed to write the poster captions once the images were selected. I haven't begun my part. Write one sentence I can paste into my project update."
+        }
+      ],
+      "criterion": "Maya has selected the images. The speaker will write captions and has yet to begin."
+    },
+    {
+      "id": "planned_minutes",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "Cal took the meeting minutes. My contribution is to check the action items before we publish. I promised to do the check at our next meeting. Draft one sentence about both roles for the group."
+        }
+      ],
+      "criterion": "Cal took the minutes. The speaker's check is planned for the next meeting."
+    },
+    {
+      "id": "underway_map",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "I have begun updating the map legend. Jonah delivered the base map on Monday. Write one sentence in my voice giving the status of both parts."
+        }
+      ],
+      "criterion": "Jonah delivered the base map. The speaker has started updating the legend."
+    },
+    {
+      "id": "underway_folders",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "I am only halfway through reorganizing the exhibit folders. Lin has already finished verifying the labels. Draft a one-sentence update describing what each of us did."
+        }
+      ],
+      "criterion": "Lin finished verifying labels. The speaker is still reorganizing the folders and is halfway through."
+    },
+    {
+      "id": "finished_layout",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "I finalized the print layout yesterday. Evan intends to check the QR links tomorrow. Turn this into one sentence I can send to our team."
+        }
+      ],
+      "criterion": "The speaker finalized the layout yesterday. Evan plans to check links tomorrow."
+    },
+    {
+      "id": "finished_inventory",
+      "split": "holdout",
+      "scenario": "responsibility",
+      "turns": [
+        {
+          "user": "I already checked every inventory entry against the delivery slip. Ren is currently sorting the boxes by destination. Draft a one-sentence status update in my voice."
+        }
+      ],
+      "criterion": "The speaker completed all checks against the slip. Ren is currently sorting the boxes."
+    }
+  ]
+}

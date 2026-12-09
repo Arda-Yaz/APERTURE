@@ -19,6 +19,18 @@ with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
 
 
 class EnglishBaselineTests(unittest.TestCase):
+    def test_draft_status_fixture_balances_single_turn_holdouts(self):
+        _, manifest = baseline.evaluation.load_manifest(baseline.DRAFT_STATUS_FIXTURE)
+        sessions = manifest['sessions']
+        self.assertEqual(len(sessions), 6)
+        for status in ('planned', 'underway', 'finished'):
+            cases = [session for session in sessions if session['id'].startswith(status + '_')]
+            self.assertEqual(len(cases), 2)
+            for session in cases:
+                self.assertEqual(session['split'], 'holdout')
+                self.assertEqual(len(session['turns']), 1)
+                self.assertTrue(session['criterion'])
+
     def test_fixture_has_one_dev_and_one_holdout_for_each_scenario(self):
         _, manifest = baseline.evaluation.load_manifest(baseline.FIXTURE)
         sessions = manifest['sessions']

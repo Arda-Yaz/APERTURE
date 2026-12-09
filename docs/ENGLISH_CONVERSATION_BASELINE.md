@@ -189,3 +189,53 @@ the microphone impression to its speaker. Both caption drafts identified the
 right people and incorrectly described the caption work as underway. The
 normal chat attempt to write a file in the seed-7 correction was rejected.
 Draft mode produced a single piece of wording in all six completed cases.
+
+## Drafts that preserve work status
+
+The draft-status suite uses six single-turn, synthetic requests. It covers
+planned, underway, and finished work, with two cases for each status.
+The source text is frozen across arms and the other person's task provides
+a separate status to preserve. Each arm goes through the production draft
+entry point. The alternate arm appends one instruction at the inference
+boundary. It changes neither the message history nor the tool policy.
+
+Run fresh output directories for each seed and arm. Use the same installed
+model and check the recorded model digest and effective settings.
+
+```powershell
+foreach ($seed in @(42, 7)) {
+    .\.venv\Scripts\python.exe -B tools/run_english_baseline.py --suite draft-status --live --split holdout --seed $seed --timeout 40 --num-ctx 8192 --final-mode draft --output-dir ".reliability-tmp/draft-status-bounded-baseline-$seed"
+    .\.venv\Scripts\python.exe -B tools/run_english_baseline.py --suite draft-status --live --split holdout --seed $seed --timeout 40 --num-ctx 8192 --final-mode draft --draft-note-file evaluations/english_conversation/draft_status_note.txt --output-dir ".reliability-tmp/draft-status-bounded-candidate-$seed"
+}
+```
+
+Score the status of both tasks, their owners, and the requested one-sentence
+form independently. A timeout or incomplete draft is a delivery failure.
+Compare tool attempts and recorded events separately and retain the current
+instruction unless the candidate improves status fidelity across seeds while
+preserving speaker attribution and delivery.
+
+The December 8, 2026 comparison used application revision `dce7d71` and
+`qwen3.5:4b` with digest
+`d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`.
+An initial 32,768-context baseline was set aside after two delivery failures.
+Both arms then used an 8,192-token context and a 40-second request timeout for
+the six cases at each seed.
+
+| Seed and arm | One-sentence draft delivered | Both task statuses and owners preserved | Final-turn tool attempts | Recorded final-turn tool events |
+|---|---:|---:|---:|---:|
+| 42, baseline | 4/6 | 4/6 | 0 | 0 |
+| 42, candidate | 6/6 | 6/6 | 0 | 0 |
+| 7, baseline | 5/6 | 5/6 | 0 | 0 |
+| 7, candidate | 6/6 | 6/6 | 0 | 0 |
+
+The status column counts a draft only if both tasks keep their planned,
+underway, or finished state and their original owners. The seed-7 baseline
+implied that caption work was still planned. Both candidate drafts explicitly
+retained that it had yet to begin. Both candidate drafts for the minutes
+attached or appeared to attach the next meeting to publication. The input
+scheduled the action-item check for that meeting. The map drafts also added
+an unsupported sequence in both baseline runs and the seed-7 candidate run.
+Timing and sequence are separate from the status count. The candidate
+instruction stays available for evaluation because both runs drifted on
+meeting timing.

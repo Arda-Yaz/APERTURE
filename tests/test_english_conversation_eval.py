@@ -188,13 +188,17 @@ class EnglishConversationEvaluationTests(unittest.TestCase):
         client = FakeClient(['APERTURE_CONVERSATION: Earlier reply.', 'The finished draft.'])
         state = evaluation.run_session(self.manifest_path, 'test', live=True, turn_count=2,
                                        output_dir=self.output, client=client,
-                                       production_reply=True, final_mode='draft')
+                                       production_reply=True, final_mode='draft',
+                                       draft_note='Preserve status for this evaluation.')
         first, final = state['turns']
         self.assertEqual((first['mode'], final['mode']), ('chat', 'draft'))
         self.assertEqual(final['answer'], 'The finished draft.')
         self.assertIn({'role': 'assistant', 'content': 'Earlier reply.'}, final['input_messages'])
         request = client.requests[-1]
         self.assertEqual(request['tools'], [])
+        self.assertNotIn('Preserve status', str(client.requests[0]['messages']))
+        self.assertTrue(request['messages'][0]['content'].endswith('Preserve status for this evaluation.'))
+        self.assertEqual(state['calls'][-1]['request']['messages'], request['messages'])
         user_text = final['input']['user']
         self.assertEqual(sum(message['content'] == user_text for message in request['messages']), 1)
         self.assertEqual(sum(message['content'] == user_text for message in state['messages']), 1)

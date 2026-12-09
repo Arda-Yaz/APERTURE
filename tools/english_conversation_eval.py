@@ -367,7 +367,7 @@ def host_metadata(client, models):
 
 
 @contextmanager
-def captured_inference(client, state, ledger, persist, max_calls, *, num_ctx=None):
+def captured_inference(client, state, ledger, persist, max_calls, *, num_ctx=None, draft_note=''):
     import inference
     import ollama
 
@@ -385,6 +385,11 @@ def captured_inference(client, state, ledger, persist, max_calls, *, num_ctx=Non
                 raise RuntimeError('Study model-call budget exhausted before inference.')
             if num_ctx is not None:
                 kwargs['options'] = dict(kwargs.get('options') or {}, num_ctx=num_ctx)
+            if draft_note and self.role == 'actor' and state['turns'][-1]['mode'] == 'draft':
+                system, *turn_history = kwargs['messages']
+                kwargs['messages'] = [
+                    {**system, 'content': system['content'] + '\n\n' + draft_note}, *turn_history,
+                ]
             stage = 'selector' if self.role == 'retrieval' else self.role
             module_name = 'llm' if self.role in {'actor', 'retrieval'} else self.role
             record = {'id': len(ledger['calls']) + 1, 'session_id': state['session_id'],
@@ -440,7 +445,7 @@ def _next_turn(session, index, override=None):
 
 def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_count=1,
                 output_dir=None, client=None, production_reply=False, num_ctx=None, system_note='',
-                final_mode='chat'):
+                final_mode='chat', draft_note=''):
     """Run N NEW turns, or one explicit adapted input; never invent follow-ups."""
     if type(turn_count) is not int or not 1 <= turn_count <= MAX_TURNS:
         raise ValueError('turn_count must be 1–8 new turns.')
@@ -450,6 +455,8 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
         raise ValueError('Context override must be 4096..32768 tokens.')
     if final_mode not in {'chat', 'draft'} or (final_mode == 'draft' and not production_reply):
         raise ValueError('Draft comparison requires the production reply path.')
+    if draft_note and final_mode != 'draft':
+        raise ValueError('A draft note requires the final draft mode.')
     with study_files(manifest_path, session_id, output_dir) as (manifest_path, manifest, session, output, ledger_path, ledger):
         path = output / (session_id + '.json')
         state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
@@ -467,6 +474,7 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
             conditions['reply_path'] = 'production' if production_reply else 'direct_actor'
             conditions['transport_context_tokens'] = num_ctx
             conditions['system_note_sha256'] = digest(system_note)
+            conditions['draft_note_sha256'] = digest(draft_note)
             conditions['final_mode'] = final_mode
             if state and state['conditions'] != conditions:
                 raise ValueError('Runtime conditions changed during resumed session.')
@@ -511,7 +519,8 @@ def run_session(manifest_path, session_id, *, live=False, next_user=None, turn_c
                 save_json(ledger_path, ledger)
             persist()
             with captured_inference(client, state, ledger, persist,
-                                    manifest.get('max_model_calls', MAX_CALLS), num_ctx=num_ctx):
+                                    manifest.get('max_model_calls', MAX_CALLS),
+                                    num_ctx=num_ctx, draft_note=draft_note):
                 for offset in range(turn_count):
                     turn = _next_turn(session, state['next_manifest_index'], next_user if offset == 0 else None)
                     if turn is None:
