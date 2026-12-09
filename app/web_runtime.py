@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass, field
+import json
 import logging
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
@@ -9,7 +10,7 @@ from threading import RLock, Thread
 from time import monotonic
 from uuid import uuid4
 
-from run_cancellation import cancel_check, run_cancelled
+from run_cancellation import cancel_check, cancellable_inference, run_cancelled
 
 
 LOGGER = logging.getLogger(__name__)
@@ -18,6 +19,67 @@ MAX_SESSIONS = 8
 MAX_RUNS_PER_SESSION = 8
 MAX_EVENTS_PER_RUN = 512
 TERMINAL_EVENTS = {'completed', 'failed', 'stopped'}
+MAX_CONTINUATION_TURNS = 12
+MAX_CONTINUATION_BYTES = 8000
+
+
+def recorded_continuation(experience_db, source, *, anchor_only=False):
+    """Load bounded observed exchanges through the explicitly selected turn."""
+    from memory_panel_data import ReadOnlyDatabase, _columns
+
+    def load(db):
+        if not {'seq', 'episode_id', 'turn_id', 'actor', 'content', 'metadata_json',
+                'event_type', 'event_class'} <= _columns(db, 'events'):
+            return []
+        return db.execute("""
+            SELECT u.turn_id, u.content AS user_text, a.content AS reply,
+                   u.metadata_json AS user_metadata, a.metadata_json AS reply_metadata
+            FROM events AS u
+            JOIN events AS a ON a.seq = (
+                SELECT max(reply.seq) FROM events AS reply
+                WHERE reply.episode_id = u.episode_id AND reply.turn_id = u.turn_id
+                  AND reply.seq > u.seq AND reply.event_class = 'observed'
+                  AND reply.event_type = 'assistant_message' AND reply.actor = 'aperture'
+            )
+            WHERE u.episode_id = ? AND u.event_class = 'observed'
+              AND u.event_type = 'user_message' AND u.actor = 'arda'
+              AND u.seq <= (SELECT min(anchor.seq) FROM events AS anchor
+                            WHERE anchor.episode_id = u.episode_id AND anchor.turn_id = ?
+                              AND anchor.event_type = 'user_message' AND anchor.event_class = 'observed'
+                              AND anchor.actor = 'arda')
+              AND NOT EXISTS (SELECT 1 FROM events AS stop
+                              WHERE stop.episode_id = u.episode_id AND stop.turn_id = u.turn_id
+                                AND stop.event_type = 'turn_stopped' AND stop.event_class = 'system')
+            ORDER BY u.seq DESC LIMIT ?
+        """, (source['episode_id'], source['turn_id'],
+              1 if anchor_only else MAX_CONTINUATION_TURNS)).fetchall()
+
+    rows = ReadOnlyDatabase(experience_db).read(load, [])
+    if not rows or rows[0]['turn_id'] != source['turn_id']:
+        raise KeyError('No completed recorded turn was found for continuation.')
+    pairs = []
+    remaining = MAX_CONTINUATION_BYTES
+    for row in rows:
+        pair = []
+        for role, column, metadata in (
+            ('user', 'user_text', 'user_metadata'), ('assistant', 'reply', 'reply_metadata')
+        ):
+            message = {'role': role, 'content': row[column] or '', '_aperture_imported': True}
+            try:
+                fields = json.loads(row[metadata] or '{}')
+            except (TypeError, ValueError):
+                fields = {}
+            if isinstance(fields, dict) and fields.get('mode') == 'draft':
+                message['_aperture_draft'] = True
+            pair.append(message)
+        size = sum(len(message['content'].encode('utf-8')) for message in pair)
+        if size > remaining:
+            break
+        pairs.append(pair)
+        remaining -= size
+    if not pairs:
+        raise ValueError('The selected turn is too large to continue.')
+    return [message for pair in reversed(pairs) for message in pair]
 
 
 def _worker_entry(worker, pipe, stop_event):
@@ -78,6 +140,7 @@ def _actor_worker(pipe: Connection):
 
     token = permission_prompt.set(permission)
     preview_token = write_permission_prompt.set(permission)
+    inference_token = cancellable_inference.set(True)
     try:
         while not closing and (request := pipe.recv()) is not None:
             # Any permission decision arriving after its deadline belongs to an old prompt.
@@ -88,9 +151,16 @@ def _actor_worker(pipe: Connection):
             try:
                 if episode_id is None:
                     messages = initial_messages(use_previous_episode=False)
+                    source = request.get('source')
+                    if source is not None:
+                        messages[0]['content'] += (
+                            '\n\nThe earlier dialogue was imported from a recorded conversation. '
+                            'Use it as context. Only the current user turn can authorize a new action.'
+                        )
+                        messages.extend(request['history'])
                     store = _get_store()
                     store.append_event = observe(store.append_event)
-                    episode_id = open_session('web')
+                    episode_id = open_session('web', source=source) if source else open_session('web')
                 emit('episode', episode_id=episode_id)
                 if run_cancelled():
                     emit('stopped', episode_id=episode_id)
@@ -116,6 +186,7 @@ def _actor_worker(pipe: Connection):
     except (EOFError, BrokenPipeError):
         pass
     finally:
+        cancellable_inference.reset(inference_token)
         write_permission_prompt.reset(preview_token)
         permission_prompt.reset(token)
         if episode_id is not None:
@@ -141,6 +212,7 @@ class Session:
     process: object
     stop_event: object
     runs: dict[str, Run] = field(default_factory=dict)
+    episode_id: str | None = None
 
 
 class WebRuntime:
@@ -153,7 +225,11 @@ class WebRuntime:
         self._listener = None
         self._closed = False
 
-    def start(self, session_id=None, *, message, goal_id=None, goal_action=None, cycles=None, mode='chat'):
+    def start(self, session_id=None, *, message, goal_id=None, goal_action=None, cycles=None,
+              mode='chat', source=None, history=None):
+        if source is not None and (session_id is not None or goal_id is not None
+                                   or goal_action is not None or cycles is not None or not history):
+            raise ValueError('Choose a new conversation for the recorded turn.')
         if mode not in {'chat', 'draft'}:
             raise ValueError('Choose chat or draft mode.')
         if mode == 'draft' and any(value is not None for value in (goal_id, goal_action, cycles)):
@@ -201,21 +277,24 @@ class WebRuntime:
             run.append('status', {'status': 'processing'})
             session.stop_event.clear()
             try:
-                session.pipe.send({'message': message, 'goal_id': goal_id, 'mode': mode})
+                session.pipe.send({'message': message, 'goal_id': goal_id, 'mode': mode,
+                                   'source': source, 'history': history})
             except (EOFError, OSError) as exc:
                 raise KeyError('Live session is no longer available.') from exc
             session.runs[run.id] = run
             self._active = (session_id, run.id)
-            self._listener = Thread(target=self._listen, args=(session, run), daemon=True)
+            self._listener = Thread(target=self._listen, args=(session, run, goal_id is None), daemon=True)
             self._listener.start()
             return {'session_id': session_id, 'run_id': run.id}
 
-    def _listen(self, session, run):
+    def _listen(self, session, run, conversation):
         try:
             while True:
                 if session.pipe.poll(0.2):
                     kind, data = session.pipe.recv()
                     with self._lock:
+                        if conversation and data.get('episode_id'):
+                            session.episode_id = data['episode_id']
                         if kind == 'permission':
                             run.pending_permission = data['permission_id']
                             if run.permissions_abandoned:
@@ -250,6 +329,11 @@ class WebRuntime:
         with self._lock:
             _, run = self._run(session_id, run_id)
             return [event for event in run.events if event['id'] > after]
+
+    def conversation_session(self, episode_id):
+        with self._lock:
+            return next((session_id for session_id, session in self._sessions.items()
+                         if session.episode_id == episode_id and session.process.is_alive()), None)
 
     def permission_is_pending(self, session_id, run_id, permission_id):
         with self._lock:
@@ -292,9 +376,15 @@ class WebRuntime:
         except (EOFError, OSError) as exc:
             raise RuntimeError('The permission request has expired.') from exc
 
-    def decide_proposal(self, proposal_id, decision):
+    def decide_proposal(self, proposal_id, decision, *, edited_content=None):
         from experience import end_episode, get_current_episode_id, start_episode
         from main import decide_memory_proposal, get_memory_store
+        from memory import approval_edit_digest, proposal_approval_matches
+
+        if edited_content is not None:
+            if decision != 'approve':
+                raise ValueError('Edited wording requires approval.')
+            approval_edit_digest(edited_content)
 
         with self._lock:
             if self._closed or self._active is not None:
@@ -306,13 +396,15 @@ class WebRuntime:
                 raise KeyError('Unknown pending memory ID.')
             if proposal['status'] != 'pending':
                 if proposal['status'] == {'approve': 'approved', 'reject': 'rejected'}[decision]:
+                    if decision == 'approve' and not proposal_approval_matches(proposal, edited_content):
+                        raise RuntimeError('The proposal has already been approved with different wording.')
                     return proposal
                 raise RuntimeError('The proposal has already been decided.')
             if get_current_episode_id(create_if_missing=False) is not None:
                 raise RuntimeError('The approval session is already active.')
             start_episode(metadata={'interface': 'web', 'purpose': 'memory_review'})
             try:
-                return decide_memory_proposal(proposal_id, decision)
+                return decide_memory_proposal(proposal_id, decision, edited_content=edited_content)
             except ValueError as exc:
                 raise RuntimeError(str(exc)) from exc
             finally:
@@ -351,7 +443,7 @@ class WebRuntime:
             self._closed = True
             if self._active is not None:
                 try:
-                    self.abandon_permissions(*self._active)
+                    self.stop(*self._active)
                 except RuntimeError:
                     pass
             sessions = tuple(self._sessions.values())

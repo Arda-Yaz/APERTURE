@@ -484,7 +484,8 @@ def _postprocess_answer(
     memory_operation_used: bool,
 ):
     messages = [message for message in messages
-                if not isinstance(message, dict) or not message.get('_aperture_draft')]
+                if not isinstance(message, dict)
+                or not (message.get('_aperture_draft') or message.get('_aperture_imported'))]
     # --------------------------------------------------------
     # REFLECTION
     # --------------------------------------------------------

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import cached_property
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,7 @@ import sqlite3
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 MEMORY_DB = DATA_DIR / "aperture_memory.db"
 EXPERIENCE_DB = DATA_DIR / "aperture_experience.db"
+EXPERIENCE_VIEW_COLUMNS = {"id", "episode_id", "turn_id", "event_type", "content"}
 
 
 def _decode(value):
@@ -192,34 +194,67 @@ class PanelData:
     def __init__(self, memory_db: Path = MEMORY_DB, experience_db: Path = EXPERIENCE_DB):
         self.memory_db = ReadOnlyDatabase(memory_db)
         self.experience_db = ReadOnlyDatabase(experience_db)
-        self.memories, self.proposals, self.memory_columns = self.memory_db.read(
-            _memory_snapshot, (None, None, set()))
-        self.event_columns, self.sessions = self.experience_db.read(
-            self._read_sessions, (set(), None))
-        self.proposals_by_id = {proposal["id"]: proposal for proposal in self.proposals or []}
-        self.successors = defaultdict(list)
+        self.now = datetime.now(timezone.utc)
+
+    @cached_property
+    def _memory(self):
+        return self.memory_db.read(_memory_snapshot, (None, None, set()))
+
+    @property
+    def memories(self):
+        return self._memory[0]
+
+    @property
+    def proposals(self):
+        return self._memory[1]
+
+    @property
+    def memory_columns(self):
+        return self._memory[2]
+
+    @cached_property
+    def event_columns(self):
+        return self.experience_db.read(lambda db: _columns(db, "events"), set())
+
+    @property
+    def experience_available(self):
+        return EXPERIENCE_VIEW_COLUMNS <= self.event_columns
+
+    @cached_property
+    def sessions(self):
+        if not self.experience_available:
+            return None
+        return self.experience_db.read(self._read_sessions, None)
+
+    @cached_property
+    def proposals_by_id(self):
+        return {proposal["id"]: proposal for proposal in self.proposals or []}
+
+    @cached_property
+    def successors(self):
+        successors = defaultdict(list)
         for record in (self.memories or {}).values():
             if record["supersedes_memory_id"]:
-                self.successors[record["supersedes_memory_id"]].append(record["id"])
-        self.approvals = defaultdict(list)
+                successors[record["supersedes_memory_id"]].append(record["id"])
+        return successors
+
+    @cached_property
+    def approvals(self):
+        approvals = defaultdict(list)
         for proposal in self.proposals or []:
             if (proposal["status"] == "approved" and proposal["resulting_memory_id"]
                     and proposal["decision_event_id"]):
-                self.approvals[proposal["resulting_memory_id"]].append(proposal)
-        self.now = datetime.now(timezone.utc)
+                approvals[proposal["resulting_memory_id"]].append(proposal)
+        return approvals
 
-    @staticmethod
-    def _read_sessions(connection):
-        columns = _columns(connection, "events")
-        if not {"id", "episode_id", "turn_id", "event_type", "content"} <= columns:
-            return columns, None
+    def _read_sessions(self, connection):
         episode_columns = _columns(connection, "episodes")
         if "id" in episode_columns:
             fields = _projection(episode_columns, ("id", "started_at"))
-            return columns, [dict(row) for row in connection.execute(
+            return [dict(row) for row in connection.execute(
                 f"SELECT {fields} FROM episodes ORDER BY started_at DESC, id")]
-        started_at = "MIN(created_at)" if "created_at" in columns else "NULL"
-        return columns, [dict(row) for row in connection.execute(
+        started_at = "MIN(created_at)" if "created_at" in self.event_columns else "NULL"
+        return [dict(row) for row in connection.execute(
             f"SELECT episode_id AS id, {started_at} AS started_at FROM events "
             "GROUP BY episode_id ORDER BY started_at DESC, id")]
 
@@ -231,7 +266,7 @@ class PanelData:
             f"SELECT {fields} FROM events WHERE {condition} ORDER BY {order}", arguments)]
 
     def turns(self, episode_id):
-        if self.sessions is None:
+        if not self.experience_available:
             return []
 
         def read(connection):
@@ -245,7 +280,7 @@ class PanelData:
         return self.experience_db.read(read, [])
 
     def turn(self, episode_id, turn_id):
-        if self.sessions is None:
+        if not self.experience_available:
             return [], []
         events = self.experience_db.read(lambda db: self._events(
             db, "episode_id = ? AND turn_id = ?", (episode_id, turn_id)), [])
@@ -264,7 +299,7 @@ class PanelData:
             for start in range(0, len(ids), 500):
                 group = ids[start:start + 500]
                 condition = f"id IN ({', '.join('?' for _ in group)})"
-                if content and self.sessions is not None:
+                if content and self.experience_available:
                     found.update((event["id"], event) for event in self._events(
                         connection, condition, group))
                 else:

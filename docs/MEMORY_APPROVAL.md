@@ -12,12 +12,20 @@ go to the queue. See the [synthetic policy comparison](MEMORY_ACCEPTANCE_EVALUAT
 
 ## CLI commands
 
-- `/memory list` shows pending proposals, their original user messages, and any memory they would replace.
+- `/memory list [page]` shows the total pending count and a page of proposals with their original user messages and any memory they would replace. Page numbers start at 1.
 - `/memory show <id>` shows one proposal in full.
 - `/memory approve <id>` creates the approved user memory, or applies its proposed temporal replacement.
 - `/memory reject <id>` closes the proposal without changing active memory.
 
 The commands are interpreted locally before the model receives a turn. Text found inside a proposal or source message cannot execute a command. Startup announces pending proposals but never approves them automatically.
+
+## Web approval queue
+
+Open a proposal and choose **Edit and approve** to revise the text before
+approving it. The resulting memory uses the approved text. The proposal keeps
+its original text and evidence links, and the observed approval event binds
+the decision to the edited text. If a replacement target has changed, the
+queue shows why it cannot be approved and offers **Dismiss**.
 
 ## Authority and provenance
 

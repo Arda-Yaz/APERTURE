@@ -24,7 +24,7 @@ from web_runtime import TERMINAL_EVENTS
 from web_data import (
     REPORT_LIMIT, EvaluationSummary, Evaluations, Event, Goal, GoalAction,
     Memory, Page, Proposal, Session, Turn, WorkspaceData, event_episodes, goal_actions, goal_page, goal_row,
-    memory_page, overview, page, proposal_page,
+    memory_page, overview, page, proposal_page, session_page, session_row,
 )
 
 
@@ -40,6 +40,11 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class RecordedSource(Input):
+    episode_id: Identifier
+    turn_id: Identifier
+
+
 class RunRequest(Input):
     session_id: Identifier | None = None
     message: Annotated[str, StringConstraints(max_length=16000)] = ""
@@ -47,9 +52,12 @@ class RunRequest(Input):
     goal_id: Identifier | None = None
     goal_action: Literal["resume", "run"] | None = None
     cycles: Annotated[int, Field(ge=1, le=3)] | None = None
+    source: RecordedSource | None = None
 
     @model_validator(mode="after")
     def validate_action(self):
+        if self.source is not None and (self.session_id is not None or self.goal_id is not None):
+            raise ValueError("Choose a new conversation for the recorded turn.")
         if self.mode == "draft" and self.goal_id is not None:
             raise ValueError("Draft mode cannot execute a goal.")
         if (self.goal_id is None) != (self.goal_action is None):
@@ -66,12 +74,23 @@ class RunStarted(BaseModel):
     run_id: Identifier
 
 
+class LiveConversation(BaseModel):
+    session_id: Identifier | None
+
+
 class PermissionDecision(Input):
     allow: bool
 
 
 class ProposalDecision(Input):
     action: Literal["approve", "reject"]
+    edited_content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
+
+    @model_validator(mode="after")
+    def validate_edit(self):
+        if self.edited_content is not None and self.action != "approve":
+            raise ValueError("Edited wording requires approval.")
+        return self
 
 
 class GoalCreate(Input):
@@ -112,6 +131,7 @@ class IndexedMemory(BaseModel):
 class TurnDetail(BaseModel):
     events: list[Event]
     replies: list[Reply]
+    can_continue: bool
     sources: list[Event]
     historical_excerpts: list[dict[str, Any]]
     indexed_memories: dict[str, IndexedMemory]
@@ -155,6 +175,8 @@ class ProposalDetail(BaseModel):
     result: Memory | None
     sources: list[Event]
     decision: Event | None
+    stale_reason: str | None = None
+    can_edit: bool
 
 
 class GoalDetail(BaseModel):
@@ -366,28 +388,38 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
 
     @application.get("/api/sessions", response_model=Page[Session])
     def sessions(q: Search = "", limit: Limit = 100, offset: Offset = 0):
-        return page(data().session_rows(q.strip()), limit, offset)
+        return session_page(experience_db, q.strip(), limit, offset)
 
     @application.get("/api/sessions/{session_id}", response_model=SessionDetail)
     def session(session_id: Identifier):
         workspace = data()
-        return {"session": _found(_item(workspace.session_rows(), session_id), "Session"),
+        return {"session": _found(session_row(experience_db, session_id), "Session"),
                 "turns": workspace.turns(session_id)}
 
     @application.get("/api/sessions/{session_id}/turns/{turn_id}", response_model=TurnDetail)
     def turn(session_id: Identifier, turn_id: Identifier):
+        from web_runtime import recorded_continuation
+
         result = data().turn_detail(session_id, turn_id)
-        return _found(result if result["events"] else None, "Turn")
+        _found(result if result["events"] else None, "Turn")
+        try:
+            recorded_continuation(experience_db, {"episode_id": session_id, "turn_id": turn_id},
+                                  anchor_only=True)
+        except (KeyError, ValueError):
+            result["can_continue"] = False
+        else:
+            result["can_continue"] = True
+        return result
 
     @application.get("/api/episodes", response_model=Page[Session])
     def episodes(limit: Limit = 100, offset: Offset = 0):
-        return page(data().session_rows(), limit, offset)
+        return session_page(experience_db, "", limit, offset)
 
     @application.get("/api/episodes/{episode_id}", response_model=EpisodeDetail)
     def episode(episode_id: Identifier, limit: Limit = 100, offset: Offset = 0,
                 event_class: Literal["", "observed", "derived", "system"] = ""):
         workspace = data()
-        row = _found(_item(workspace.session_rows(), episode_id), "Episode")
+        row = _found(session_row(experience_db, episode_id), "Episode")
         events, total = workspace.episode_events(episode_id, limit, offset, event_class)
         return {"episode": row, "events": events, "total": total}
 
@@ -429,12 +461,13 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
         return {"proposal": row, "target": workspace.memory(row["supersedes_memory_id"]),
                 "result": workspace.memory(row["resulting_memory_id"]),
                 "sources": list(workspace.events_by_id(row["event_ids"]).values()),
-                "decision": workspace.decision_event(row)}
+                "decision": workspace.decision_event(row), **workspace.proposal_review_state(row)}
 
     @application.post("/api/proposals/{proposal_id}/decision", response_model=Acknowledgement)
     def decide_proposal(proposal_id: Identifier, decision: ProposalDecision, request: Request):
         try:
-            _runtime_call(request.app.state.runtime.decide_proposal, proposal_id, decision.action)
+            edit = {"edited_content": decision.edited_content} if decision.edited_content is not None else {}
+            _runtime_call(request.app.state.runtime.decide_proposal, proposal_id, decision.action, **edit)
         except HTTPException as exc:
             if exc.status_code == 400:
                 raise HTTPException(409, exc.detail) from None
@@ -492,9 +525,18 @@ def create_app(*, memory_db=MEMORY_DB, experience_db=EXPERIENCE_DB, goals_db=GOA
             body.extend(chunk)
         return await run_in_threadpool(_runtime_call, reports.add, body)
 
+    @application.get("/api/live-conversations/{episode_id}", response_model=LiveConversation)
+    def live_conversation(episode_id: Identifier, request: Request):
+        return {"session_id": _runtime_call(request.app.state.runtime.conversation_session, episode_id)}
+
     @application.post("/api/runs", response_model=RunStarted, status_code=202)
     def start_run(run: RunRequest, request: Request):
-        return _runtime_call(request.app.state.runtime.start, **run.model_dump())
+        arguments = run.model_dump()
+        source = arguments.pop("source")
+        if source is not None:
+            from web_runtime import recorded_continuation
+            arguments.update(source=source, history=_runtime_call(recorded_continuation, experience_db, source))
+        return _runtime_call(request.app.state.runtime.start, **arguments)
 
     @application.post("/api/runs/{session_id}/{run_id}/permissions/{permission_id}",
                       response_model=Acknowledgement)

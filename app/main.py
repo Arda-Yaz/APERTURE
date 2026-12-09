@@ -13,7 +13,7 @@ from experience import (
     get_events_by_ids,
     record_event,
 )
-from memory import _get_store as get_memory_store
+from memory import _get_store as get_memory_store, approval_edit_digest
 
 from config import (
     ENABLE_DYNAMIC_SELF,
@@ -26,7 +26,7 @@ from goals import get_store, goal_summary, handle_goal_command
 chat = partial(actor_chat, require_cli_response=True)
 
 
-def _pending_memory_details(proposal: dict) -> str:
+def _pending_memory_details(proposal: dict, store) -> str:
     lines = [
         f"Pending memory {proposal['id']} ({proposal['status']}):",
         f"  Content: {proposal['content']}",
@@ -42,40 +42,65 @@ def _pending_memory_details(proposal: dict) -> str:
     target_id = proposal['supersedes_memory_id']
     if target_id:
         lines.append(f"  Replaces {target_id}: {proposal['target_content']}")
+    if proposal.get('approved_content') is not None:
+        lines.append(f"  Approved wording: {proposal['approved_content']}")
+    stale_reason = store.pending_proposal_stale_reason(proposal)
+    if stale_reason:
+        lines.append(f"  {stale_reason} Use /memory reject {proposal['id']} to dismiss it.")
     return '\n'.join(lines)
 
 
-def decide_memory_proposal(proposal_id: str, action: str, *, observed_command: str | None = None) -> dict:
+def decide_memory_proposal(proposal_id: str, action: str, *, observed_command: str | None = None,
+                           edited_content: str | None = None) -> dict:
     """Apply an explicit decision with the observed command expected by the store."""
     if action not in {'approve', 'reject'}:
         raise ValueError('Choose approve or reject.')
+    if edited_content is not None and action != 'approve':
+        raise ValueError('Edited wording requires approval.')
+    metadata = ({"edited_content_sha256": approval_edit_digest(edited_content)}
+                if edited_content is not None else None)
     store = get_memory_store()
     if store.get_pending_user_memory(proposal_id) is None:
         raise ValueError('Unknown pending memory ID.')
     event = record_event(
         event_type='user_command', event_class='observed', actor='arda',
         content=observed_command or f'/memory {action} {proposal_id}',
+        metadata=metadata,
     )
     decide = (store.approve_pending_user_memory if action == 'approve'
               else store.reject_pending_user_memory)
-    return decide(proposal_id, decision_event_id=event['id'])
+    edit = {'edited_content': edited_content} if edited_content is not None else {}
+    return decide(proposal_id, decision_event_id=event['id'], **edit)
 
 
 def handle_memory_command(command: str) -> str:
     """Handle explicit local decisions without sending candidate text to a model."""
     parts = command.strip().split()
-    usage = 'Use /memory list, /memory show <id>, /memory approve <id>, or /memory reject <id>.'
-    if len(parts) == 2 and parts[1] == 'list':
-        pending = get_memory_store().list_pending_user_memories()
-        if not pending:
+    usage = 'Use /memory list [page], /memory show <id>, /memory approve <id>, or /memory reject <id>.'
+    if len(parts) in {2, 3} and parts[1] == 'list':
+        if len(parts) == 3 and (not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2]) > 9):
+            raise ValueError(usage)
+        page = int(parts[2]) if len(parts) == 3 else 1
+        if page < 1:
+            raise ValueError(usage)
+        store = get_memory_store()
+        pending, total = store.page_pending_user_memories(offset=(page - 1) * 20)
+        if not total:
             return 'No pending user memories.'
-        return '\n\n'.join(_pending_memory_details(item) for item in pending)
+        pages = (total + 19) // 20
+        if not pending:
+            raise ValueError(f'Choose a page from 1 to {pages}.')
+        heading = f'{total} pending user memories. Page {page} of {pages}.'
+        if page < pages:
+            heading += f' Use /memory list {page + 1} for the next page.'
+        return '\n\n'.join([heading, *(_pending_memory_details(item, store) for item in pending)])
     if len(parts) == 3 and parts[1] in {'show', 'approve', 'reject'}:
         if parts[1] == 'show':
-            proposal = get_memory_store().get_pending_user_memory(parts[2])
+            store = get_memory_store()
+            proposal = store.get_pending_user_memory(parts[2])
             if proposal is None:
                 raise ValueError('Unknown pending memory ID.')
-            return _pending_memory_details(proposal)
+            return _pending_memory_details(proposal, store)
         decided = decide_memory_proposal(parts[2], parts[1], observed_command=command.strip())
         if parts[1] == 'approve':
             return (f"Approved memory {parts[2]} as "
@@ -158,8 +183,8 @@ def initial_messages(*, use_previous_episode=True):
     return messages
 
 
-def open_session(interface: str) -> str:
-    return start_episode(metadata={
+def open_session(interface: str, *, source: dict | None = None) -> str:
+    metadata = {
         'interface': interface,
         'model': MODEL,
         'experimental_cognition': {
@@ -167,7 +192,10 @@ def open_session(interface: str) -> str:
             'relationship': ENABLE_RELATIONSHIP,
             'self_consolidation': ENABLE_SELF_CONSOLIDATION,
         },
-    })
+    }
+    if source is not None:
+        metadata['source'] = source
+    return start_episode(metadata=metadata)
 
 
 def prepare_turn(user_input: str, *, expected_goal_id: str | None = None):
@@ -201,9 +229,9 @@ def main():
         print("Unfinished persistent work:\n" + goal_summary(unfinished['id']))
         print("Use /goal resume to continue; startup executes no goal tools.\n")
 
-    pending_memories = get_memory_store().list_pending_user_memories()
+    pending_memories = get_memory_store().count_pending_user_memories()
     if pending_memories:
-        print(f"{len(pending_memories)} pending user memory proposal(s). "
+        print(f"{pending_memories} pending user memory proposal(s). "
               "Use /memory list to review them; startup approves none.\n")
 
     open_session('cli')

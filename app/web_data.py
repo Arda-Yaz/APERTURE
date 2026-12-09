@@ -10,9 +10,10 @@ from threading import Lock
 from typing import Any
 
 from pydantic import BaseModel, Field
+from memory import _normalize, proposal_stale_reason, proposal_target_stale_reason
 
 from memory_panel_data import (
-    EVENT_FIELDS, PanelData, ReadOnlyDatabase, _columns, _decode, _event, _ids, _memory_status, _projection,
+    EVENT_FIELDS, EXPERIENCE_VIEW_COLUMNS, PanelData, ReadOnlyDatabase, _columns, _decode, _event, _ids, _memory_status, _projection,
     historical_search_matches,
 )
 
@@ -75,6 +76,7 @@ class Proposal(BaseModel):
     supersedes_memory_id: str | None = None
     target_content: str | None = None
     target_updated_at: str | None = None
+    approved_content: str | None = None
     event_ids: list[str]
 
 
@@ -135,6 +137,78 @@ def page(items, limit, offset):
         "total": len(items) if items is not None else 0,
         "available": items is not None,
     }
+
+
+def _session_page(path, *, query="", episode_id=None, limit=100, offset=0):
+    def read(db):
+        db.execute("BEGIN")
+        events = _columns(db, "events")
+        if not EXPERIENCE_VIEW_COLUMNS <= events:
+            return page(None, limit, offset)
+        episodes = _columns(db, "episodes")
+        if "id" in episodes:
+            fields = _projection(episodes, ("id", "started_at", "metadata_json"))
+            source = f"SELECT {fields} FROM episodes"
+        else:
+            started = "MIN(created_at)" if "created_at" in events else "NULL"
+            source = (f"SELECT episode_id AS id, {started} AS started_at, NULL AS metadata_json "
+                      "FROM events GROUP BY episode_id")
+        order = "seq" if "seq" in events else "id"
+        # Prefer the episode/sequence index over scanning all events of one type for each preview.
+        match = "e.episode_id = s.id AND +e.event_type = 'user_message'"
+        matches = ""
+        matches_join = ""
+        selected_fields = "s.*"
+        where = ""
+        if query:
+            db.create_function("casefold", 1, lambda value: (value or "").casefold())
+            matches = f"""
+                WITH matches AS (
+                    SELECT episode_id, MIN({order}) AS first_match FROM events
+                    WHERE event_type IN ('user_message', 'assistant_message')
+                      AND INSTR(casefold(content), :query) > 0
+                    GROUP BY episode_id
+                )
+                """
+            matches_join = "LEFT JOIN matches m ON m.episode_id = s.id"
+            selected_fields += ", m.first_match"
+            match = f"e.episode_id = s.id AND e.{order} = s.first_match"
+            where = "WHERE m.episode_id IS NOT NULL OR INSTR(casefold(s.id), :query) > 0"
+        if episode_id is not None:
+            where = "WHERE s.id = :episode_id"
+        params = {"query": query.casefold(), "episode_id": episode_id, "limit": limit, "offset": offset}
+        rows = db.execute(f"""
+            {matches}
+            SELECT s.id, s.started_at, s.metadata_json,
+                   (SELECT SUBSTR(e.content, 1, 160)
+                    FROM events e WHERE {match} ORDER BY e.{order} LIMIT 1) AS preview
+            FROM (
+                SELECT {selected_fields}
+                FROM ({source}) s {matches_join} {where}
+                ORDER BY s.started_at DESC, s.id LIMIT :limit OFFSET :offset
+            ) s
+            ORDER BY s.started_at DESC, s.id
+            """, params)
+        items = []
+        for row in rows:
+            item = dict(row)
+            metadata = _decode(item.pop("metadata_json"))
+            item["metadata"] = metadata if isinstance(metadata, dict) else {}
+            items.append(item)
+        total = len(items) if episode_id is not None else db.execute(
+            f"{matches} SELECT COUNT(*) FROM ({source}) s {matches_join} {where}", params).fetchone()[0]
+        return {"items": items, "total": total, "available": True}
+
+    return ReadOnlyDatabase(path).read(read, page(None, limit, offset))
+
+
+def session_page(path, query, limit, offset):
+    return _session_page(path, query=query, limit=limit, offset=offset)
+
+
+def session_row(path, episode_id):
+    items = _session_page(path, episode_id=episode_id, limit=1)["items"]
+    return items[0] if items else None
 
 
 def memory_page(path, query, category, subject, status, limit, offset):
@@ -269,7 +343,8 @@ class WorkspaceData(PanelData):
 
         def read(db):
             columns = _columns(db, "pending_user_memories")
-            fields = _projection(columns, ("category", "importance", "target_content", "target_updated_at"))
+            fields = _projection(columns, ("category", "importance", "target_content", "target_updated_at",
+                                           "approved_content"))
             return {row["id"]: {key: row[key] for key in row.keys() if key != "id"}
                     for row in db.execute(f"SELECT id, {fields} FROM pending_user_memories")}
 
@@ -277,44 +352,27 @@ class WorkspaceData(PanelData):
         return [dict(row, **details.get(row["id"], {}))
                 for row in self.proposals if not status or row["status"] == status]
 
-    def session_rows(self, query=""):
-        if self.sessions is None:
-            return None
+    def proposal_review_state(self, proposal):
+        if proposal["status"] != "pending" or proposal["content"] is None:
+            return {"stale_reason": None, "can_edit": False}
 
         def read(db):
-            if query:
-                db.create_function("casefold", 1, lambda value: (value or "").casefold())
-                matches = db.execute(
-                    "SELECT episode_id, SUBSTR(content, 1, 160) AS preview FROM events "
-                    "WHERE event_type IN ('user_message', 'assistant_message') "
-                    "AND INSTR(casefold(content), ?) > 0",
-                    (query.casefold(),),
-                )
-            else:
-                order = "seq" if "seq" in self.event_columns else "id"
-                matches = db.execute(
-                    "SELECT episode_id, SUBSTR(content, 1, 160) AS preview FROM events "
-                    f"WHERE event_type = 'user_message' ORDER BY {order}"
-                )
-            previews = {}
-            for row in matches:
-                previews.setdefault(row["episode_id"], row["preview"])
-            columns = _columns(db, "episodes")
-            metadata = {}
-            if {"id", "metadata_json"} <= columns:
-                metadata = {row["id"]: _decode(row["metadata_json"])
-                            for row in db.execute("SELECT id, metadata_json FROM episodes")}
-            return [
-                dict(session, preview=previews.get(session["id"]),
-                     metadata=metadata[session["id"]] if isinstance(metadata.get(session["id"]), dict) else {})
-                for session in self.sessions
-                if not query or session["id"] in previews or query.casefold() in session["id"].casefold()
-            ]
+            required = {"id", "subject", "active", "normalized_content"}
+            if not required <= _columns(db, "memories"):
+                return None
+            current = db.execute(
+                "SELECT id FROM memories WHERE subject = 'user' AND active = 1 AND normalized_content = ?",
+                (_normalize(proposal["content"]),),
+            ).fetchone()
+            return current["id"] if current else None
 
-        return self.experience_db.read(read, None)
+        target_id = proposal.get("supersedes_memory_id")
+        target = (self.memories or {}).get(target_id)
+        return {"stale_reason": proposal_stale_reason(proposal, target, self.memory_db.read(read, None)),
+                "can_edit": proposal_target_stale_reason(proposal, target) is None}
 
     def episode_events(self, episode_id, limit, offset, event_class=""):
-        if self.sessions is None or (event_class and "event_class" not in self.event_columns):
+        if not self.experience_available or (event_class and "event_class" not in self.event_columns):
             return [], 0
 
         where = "episode_id = ?"
@@ -362,7 +420,7 @@ class WorkspaceData(PanelData):
                 "indexed_memories": indexed_memories}
 
     def recent_events(self, limit=12):
-        if self.sessions is None:
+        if not self.experience_available:
             return []
         if "seq" not in self.event_columns:
             episodes = self.sessions[:limit]

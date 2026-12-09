@@ -1,13 +1,15 @@
 """Small synchronous Ollama boundary with bounded calls and safe failures."""
+import asyncio
 import json
 from collections.abc import Mapping
+from contextlib import nullcontext
 
 import httpx
 import ollama
 from pydantic import ValidationError
 
 from config import resolve_inference_settings
-from run_cancellation import run_cancelled
+from run_cancellation import cancellable_inference, run_cancelled
 
 
 class InferenceError(RuntimeError):
@@ -50,8 +52,33 @@ def _validate_response(response, role):
     return response
 
 
+class _CancellableClient:
+    """Let the synchronous web worker interrupt the active HTTP request."""
+
+    def __init__(self, settings, role):
+        self.settings = settings
+        self.role = role
+
+    def chat(self, **kwargs):
+        return asyncio.run(self._chat(kwargs))
+
+    async def _chat(self, kwargs):
+        async with ollama.AsyncClient(host=self.settings.host, timeout=self.settings.timeout_seconds,
+                                      follow_redirects=False) as client:
+            request = asyncio.create_task(client.chat(**kwargs))
+            while not run_cancelled():
+                done, _ = await asyncio.wait({request}, timeout=0.05)
+                if done:
+                    return request.result()
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+            raise InferenceError('cancelled', role=self.role)
+
+
 def _open_client(settings, role):
     """Open the transport used for a normalized inference role."""
+    if cancellable_inference.get():
+        return nullcontext(_CancellableClient(settings, role))
     return ollama.Client(host=settings.host, timeout=settings.timeout_seconds,
                          follow_redirects=False)
 

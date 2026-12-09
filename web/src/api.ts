@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 
 export type Rows<T> = { items: T[]; available: boolean; total: number }
-export type Session = { id: string; started_at: string | null; preview?: string | null }
+export type RecordedSource = { episode_id: string; turn_id: string }
+export type Session = { id: string; started_at: string | null; preview?: string | null; metadata?: { source?: RecordedSource } }
 export type Turn = { id: string; turn_id: string; created_at?: string; content: string }
 export type EventRecord = {
   id: string; episode_id: string; turn_id: string | null; event_type: string;
@@ -30,6 +31,7 @@ export type TraceReference = { memory_id: string; subject?: string; category?: s
 export type Trace = Record<string, unknown>
 export type TurnDetail = {
   events: EventRecord[]; replies: { event: EventRecord; trace: Trace | null }[]; sources: EventRecord[];
+  can_continue: boolean
   historical_excerpts: { event_id: string; reply_id: string; snippet: string; speaker?: string; tool_status?: string }[]
   indexed_memories: Record<string, { category: string | null; related_ids: string[] }>
 }
@@ -52,7 +54,7 @@ export type Graph = {
   available: boolean
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
 

@@ -1,26 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { key, post } from './api'
+import { ApiError, key, post, type RecordedSource } from './api'
 
 type RunPointer = { session_id: string; run_id: string }
-type RunRequest = { session_id?: string; message: string; mode?: 'chat' | 'draft'; goal_id?: string; goal_action?: 'resume' | 'run'; cycles?: number }
+type RunRequest = { session_id?: string; source?: RecordedSource; message: string; mode?: 'chat' | 'draft'; goal_id?: string; goal_action?: 'resume' | 'run'; cycles?: number }
 type RunEvent = {
   id: number; type: string;
   data: { episode_id?: string; turn_id?: string; message?: string; answer?: string; tool?: string; target?: string; preview?: string; permission_id?: string; allowed?: boolean; status?: string }
 }
 export type Permission = { id: string; tool: string; target: string; preview?: string }
 export type ActiveRun = RunPointer & {
-  request: RunRequest; events: RunEvent[]; episode?: string; turn?: string; error?: string; readOnly: boolean;
+  request: RunRequest; events: RunEvent[]; episode?: string; turn?: string; error?: string; readOnly: boolean; restoredFrom?: string;
   answer?: string; phase: 'processing' | 'stopping' | 'completed' | 'failed' | 'stopped'; permission?: Permission
 }
 
 const runStorageKey = 'aperture.latestRun'
-type SavedRun = RunPointer & { goal_id?: string }
+type SavedRun = RunPointer & { version: 1; origin: string; goal_id?: string }
 
 function savedRun(): SavedRun | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(runStorageKey) ?? 'null')
-    if (typeof value?.session_id === 'string' && typeof value?.run_id === 'string') {
-      return { session_id: value.session_id, run_id: value.run_id, goal_id: typeof value.goal_id === 'string' ? value.goal_id : undefined }
+    if (value?.version === 1 && typeof value.session_id === 'string' && typeof value.run_id === 'string'
+      && typeof value.origin === 'string') {
+      return { version: 1, session_id: value.session_id, run_id: value.run_id, origin: value.origin,
+        goal_id: typeof value.goal_id === 'string' ? value.goal_id : undefined }
     }
   } catch { /* Browser storage may be disabled. */ }
 }
@@ -44,29 +46,28 @@ export function useRunner(onFinished: () => void) {
   const [run, setRun] = useState<ActiveRun>()
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
-  const [liveSessions, setLiveSessions] = useState<Record<string, string>>({})
+  const [unavailableSession, setUnavailableSession] = useState<string>()
   const stream = useRef<EventSource | null>(null)
   const busy = useRef(false)
   const finished = useRef(onFinished)
   useEffect(() => { finished.current = onFinished }, [onFinished])
 
-  const connect = useCallback((pointer: RunPointer, request: RunRequest, readOnly: boolean) => {
+  const connect = useCallback((pointer: RunPointer, request: RunRequest, restoredFrom?: string) => {
     stream.current?.close()
     busy.current = true
-    setRun({ ...pointer, request, phase: 'processing', events: [], readOnly })
+    const readOnly = restoredFrom !== undefined
+    setRun({ ...pointer, request, phase: 'processing', events: [], readOnly, restoredFrom })
 
     function subscribe(observing: boolean) {
       const channel = new EventSource('/api' + runPath(pointer) + '/events' + (observing ? '?observe=1' : ''))
       stream.current = channel
       channel.onmessage = (event: MessageEvent<string>) => {
+        if (stream.current !== channel) return
         const record = JSON.parse(event.data) as RunEvent
-        const episode = record.data.episode_id
-        if (episode && !observing && !request.goal_id) {
-          setLiveSessions(current => current[episode] === pointer.session_id ? current : { ...current, [episode]: pointer.session_id })
-        }
         const terminal = record.type === 'completed' || record.type === 'failed' || record.type === 'stopped'
         if (terminal) {
           channel.close()
+          rememberRun()
           busy.current = false
           finished.current()
         }
@@ -94,6 +95,7 @@ export function useRunner(onFinished: () => void) {
         })
       }
       channel.onerror = () => {
+        if (stream.current !== channel) return
         if (!observing) {
           channel.close()
           setRun(current => current?.run_id === pointer.run_id ? { ...current, readOnly: true, permission: undefined } : current)
@@ -113,7 +115,8 @@ export function useRunner(onFinished: () => void) {
 
   useEffect(() => {
     const pointer = savedRun()
-    if (pointer) connect(pointer, { message: '', goal_id: pointer.goal_id }, true)
+    if (pointer) connect(pointer, { message: '', goal_id: pointer.goal_id }, pointer.origin)
+    else rememberRun()
     return () => stream.current?.close()
   }, [connect])
 
@@ -122,12 +125,16 @@ export function useRunner(onFinished: () => void) {
     busy.current = true
     setStarting(true)
     setError('')
+    const origin = window.location.hash
     try {
       const pointer = await post<RunPointer>('/runs', request)
-      rememberRun({ ...pointer, goal_id: request.goal_id })
-      connect(pointer, request, false)
+      rememberRun({ ...pointer, version: 1, origin, goal_id: request.goal_id })
+      connect(pointer, request)
       return true
     } catch (failure) {
+      if (request.session_id && failure instanceof ApiError && failure.status === 404) {
+        setUnavailableSession(request.session_id)
+      }
       setError(failure instanceof Error ? failure.message : 'The run could not be started.')
       busy.current = false
       return false
@@ -147,6 +154,6 @@ export function useRunner(onFinished: () => void) {
       ? { ...current, phase: 'stopping', permission: undefined } : current)
   }
 
-  return { start, decide, stop, run, liveSessions, starting, error, isBusy: starting || runInProgress(run?.phase) }
+  return { start, decide, stop, run, unavailableSession, starting, error, isBusy: starting || runInProgress(run?.phase) }
 }
 export type Runner = ReturnType<typeof useRunner>

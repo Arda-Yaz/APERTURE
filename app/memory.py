@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from functools import lru_cache
+from hashlib import sha256
 from heapq import nlargest
 from itertools import chain, zip_longest
 from pathlib import Path
@@ -42,6 +43,41 @@ VALID_SUBJECTS = {
     "project",
     "world",
 }
+
+
+def approval_edit_digest(content: str) -> str:
+    if not isinstance(content, str) or not content.strip() or len(content) > 2000:
+        raise ValueError("Edited memory must contain 1 to 2000 characters.")
+    return sha256(content.strip().encode("utf-8")).hexdigest()
+
+
+def proposal_approval_matches(proposal, edited_content):
+    approved = proposal["approved_content"]
+    requested = proposal["content"] if edited_content is None else edited_content.strip()
+    return requested == (proposal["content"] if approved is None else approved)
+
+
+def proposal_target_stale_reason(proposal, target):
+    target_id = proposal["supersedes_memory_id"]
+    if target_id is not None and (
+        target is None or not target["active"] or target["subject"] != "user"
+        or target["content"] != proposal["target_content"]
+        or target["updated_at"] != proposal["target_updated_at"]
+    ):
+        return "Pending supersession target changed; review a new proposal."
+    return None
+
+
+def proposal_stale_reason(proposal, target, equivalent_id):
+    reason = proposal_target_stale_reason(proposal, target)
+    if reason:
+        return reason
+    target_id = proposal["supersedes_memory_id"]
+    if equivalent_id is not None and equivalent_id != target_id:
+        if target_id is None:
+            return "An equivalent current user memory appeared; review a new proposal."
+        return "An equivalent current user memory already exists."
+    return None
 
 
 class AlreadyCurrentUserMemory(ValueError):
@@ -733,7 +769,8 @@ class MemoryStore:
                     created_at TEXT NOT NULL,
                     decided_at TEXT,
                     decision_event_id TEXT,
-                    resulting_memory_id TEXT
+                    resulting_memory_id TEXT,
+                    approved_content TEXT
                 )
             """)
             connection.execute("""
@@ -748,6 +785,8 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE pending_user_memories ADD COLUMN decision_event_id TEXT"
                 )
+            if "approved_content" not in pending_columns:
+                connection.execute("ALTER TABLE pending_user_memories ADD COLUMN approved_content TEXT")
 
     def create_pending_user_memory(
         self, *, content: str, category: str, importance: int,
@@ -835,23 +874,58 @@ class MemoryStore:
             ).fetchone()
         if row is None:
             return None
+        return self._decode_pending_proposal(row)
+
+    @staticmethod
+    def _decode_pending_proposal(row):
         proposal = dict(row)
         proposal["evidence_event_ids"] = _decode_evidence_event_ids(
             proposal["evidence_event_ids_json"])
         return proposal
 
     def list_pending_user_memories(self, limit: int = 20) -> list[dict]:
+        return self.page_pending_user_memories(limit=limit)[0]
+
+    def page_pending_user_memories(self, *, limit: int = 20, offset: int = 0):
         limit = max(1, min(int(limit), 100))
         with self._connect() as connection:
+            connection.execute("BEGIN")
+            total = connection.execute(
+                "SELECT COUNT(*) FROM pending_user_memories WHERE status = 'pending'"
+            ).fetchone()[0]
             rows = connection.execute(
-                "SELECT id FROM pending_user_memories WHERE status = 'pending' "
-                "ORDER BY created_at, id LIMIT ?", (limit,),
+                "SELECT * FROM pending_user_memories WHERE status = 'pending' "
+                "ORDER BY created_at, id LIMIT ? OFFSET ?", (limit, max(0, int(offset))),
             ).fetchall()
-        return [self.get_pending_user_memory(row["id"]) for row in rows]
+        return [self._decode_pending_proposal(row) for row in rows], total
+
+    def count_pending_user_memories(self) -> int:
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM pending_user_memories WHERE status = 'pending'"
+            ).fetchone()[0]
+
+    def pending_proposal_stale_reason(self, proposal: dict) -> str | None:
+        if proposal["status"] != "pending":
+            return None
+        with self._connect() as connection:
+            return self._approval_candidates(connection, proposal, _normalize(proposal["content"]))[2]
+
+    @staticmethod
+    def _approval_candidates(connection, proposal, normalized):
+        target = connection.execute("SELECT * FROM memories WHERE id = ?",
+                                    (proposal["supersedes_memory_id"],)).fetchone()
+        current = connection.execute(
+            "SELECT * FROM memories WHERE subject = 'user' AND normalized_content = ? AND active = 1",
+            (normalized,),
+        ).fetchone()
+        reason = proposal_stale_reason(proposal, target, current["id"] if current else None)
+        return target, current, reason
 
     @staticmethod
     def _validate_memory_decision_event(
         decision_event_id: str | None, action: str, proposal_id: str,
+        *, edit_digest: str | None = None,
     ) -> None:
         from experience import get_current_episode_id, get_events_by_ids
 
@@ -864,6 +938,7 @@ class MemoryStore:
                 or events[0].get("event_class") != "observed"
                 or events[0].get("event_type") != "user_command"
                 or events[0].get("actor") != "arda"
+                or (events[0].get("metadata") or {}).get("edited_content_sha256") != edit_digest
                 or [part.casefold() if index < 2 else part
                     for index, part in enumerate(str(events[0].get("content", "")).split())]
                    != expected):
@@ -896,15 +971,18 @@ class MemoryStore:
 
     def approve_pending_user_memory(
         self, proposal_id: str, *, decision_event_id: str | None = None,
+        edited_content: str | None = None,
     ) -> dict:
         """Apply an explicitly approved proposal and its status atomically.
 
-        The proposal supplies all memory values. Historical source events and a
+        The proposal supplies the memory values and keeps its original wording.
+        An observed edit can replace the approved wording. Historical source events and a
         supersession target are checked again at decision time, including after
         the episode that produced the proposal has ended.
         """
         from experience import get_events_by_ids
 
+        edit_digest = approval_edit_digest(edited_content) if edited_content is not None else None
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             proposal = connection.execute(
@@ -916,9 +994,11 @@ class MemoryStore:
             if proposal["status"] == "rejected":
                 raise ValueError("A rejected user memory cannot be approved.")
             if proposal["status"] == "approved":
+                if not proposal_approval_matches(proposal, edited_content):
+                    raise ValueError("The proposal has already been approved with different wording.")
                 return self.get_pending_user_memory(proposal_id)
             self._validate_memory_decision_event(
-                decision_event_id, "approve", proposal_id)
+                decision_event_id, "approve", proposal_id, edit_digest=edit_digest)
 
             try:
                 stored_ids = json.loads(proposal["evidence_event_ids_json"])
@@ -941,32 +1021,16 @@ class MemoryStore:
 
             (content, category, importance, _, event_ids, normalized) = (
                 _prepare_memory_values(
-                    content=proposal["content"], category=proposal["category"],
+                    content=edited_content if edited_content is not None else proposal["content"],
+                    category=proposal["category"],
                     importance=proposal["importance"], subject="user",
                     evidence_event_ids=stored_ids,
                 )
             )
             target_id = proposal["supersedes_memory_id"]
-            target = None
-            if target_id is not None:
-                target = connection.execute(
-                    "SELECT * FROM memories WHERE id = ? AND active = 1 "
-                    "AND subject = 'user'", (target_id,),
-                ).fetchone()
-                if (target is None or target["content"] != proposal["target_content"]
-                        or target["updated_at"] != proposal["target_updated_at"]):
-                    raise ValueError("Pending supersession target changed; review a new proposal.")
-
-            current = connection.execute(
-                "SELECT * FROM memories WHERE subject = 'user' "
-                "AND normalized_content = ? AND active = 1", (normalized,),
-            ).fetchone()
-            if target is None and current is not None:
-                raise ValueError(
-                    "An equivalent current user memory appeared; review a new proposal."
-                )
-            if target is not None and current is not None and current["id"] != target_id:
-                raise ValueError("An equivalent current user memory already exists.")
+            target, current, reason = self._approval_candidates(connection, proposal, normalized)
+            if reason:
+                raise ValueError(reason)
 
             timestamp = _now()
             if current is not None:
@@ -1002,9 +1066,10 @@ class MemoryStore:
 
             connection.execute(
                 "UPDATE pending_user_memories SET status = 'approved', "
-                "decided_at = ?, decision_event_id = ?, resulting_memory_id = ? "
+                "decided_at = ?, decision_event_id = ?, resulting_memory_id = ?, approved_content = ? "
                 "WHERE id = ? AND status = 'pending'",
-                (timestamp, decision_event_id, memory_id, proposal_id),
+                (timestamp, decision_event_id, memory_id,
+                 content if edited_content is not None else None, proposal_id),
             )
         return self.get_pending_user_memory(proposal_id)
 

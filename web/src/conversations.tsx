@@ -51,20 +51,24 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   const [response, setResponse] = useState(0)
   const [offset, setOffset] = useState(0)
   const [trackRun, setTrackRun] = useState(false)
+  const [branchFrom, setBranchFrom] = useState<{ episode_id: string; turn_id: string }>()
   const draft = route.query.get('new') === '1'
-  const [restoreDraft, setRestoreDraft] = useState(draft)
   const sessions = useApi<Rows<Session>>(endpoint('/sessions', { q: search, limit: 20, offset }), revision)
   const selected = draft ? null : route.query.get('session') ?? sessions.data?.items[0]?.id
   const session = useApi<{ session: Session; turns: Turn[] }>(selected ? '/sessions/' + key(selected) : null, revision)
   const turn = route.query.get('turn') ?? session.data?.turns.at(-1)?.turn_id
   const detail = useApi<TurnDetail>(selected && turn ? '/sessions/' + key(selected) + '/turns/' + key(turn) : null, revision)
+  const availability = useApi<{ session_id: string | null }>(selected ? '/live-conversations/' + key(selected) : null, revision)
+  const candidateSession = availability.data?.session_id
   const live = runner.run
-  const liveSession = selected ? runner.liveSessions[selected] : undefined
+  const liveSession = candidateSession && candidateSession !== runner.unavailableSession ? candidateSession : undefined
   const continueLive = Boolean(liveSession)
-  const watchingRestoredRun = restoreDraft && draft && Boolean(live?.readOnly && !live.request.goal_id)
+  const source = branchFrom && branchFrom.episode_id === selected && branchFrom.turn_id === turn ? branchFrom : undefined
+  const original = session.data?.session.metadata?.source
+  const watchingRestoredRun = live?.restoredFrom === window.location.hash && !live?.request.goal_id
   const useLive = trackRun || watchingRestoredRun || Boolean(selected && live?.episode === selected)
   const active = useLive ? live : undefined
-  const composerEnabled = draft || continueLive || !selected
+  const composerEnabled = draft || continueLive || !selected || Boolean(source)
   const selectedEvent = route.query.get('event')
 
   useEffect(() => {
@@ -74,6 +78,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
     }
   }, [trackRun, watchingRestoredRun, live?.episode, live?.phase, live?.turn])
   useEffect(() => { setResponse(0) }, [turn])
+  useEffect(() => { setBranchFrom(undefined) }, [selected, turn])
   useEffect(() => {
     if (selectedEvent && detail.data) document.getElementById('event-' + selectedEvent)?.scrollIntoView({ block: 'nearest' })
   }, [selectedEvent, detail.data])
@@ -81,16 +86,17 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
   const reply = detail.data?.replies[response] ?? detail.data?.replies[0]
   async function send() {
     if (!text.trim() || !composerEnabled || runner.isBusy) return
-    if (await runner.start({ message: text, ...(draftMode ? { mode: 'draft' } : {}), ...(liveSession ? { session_id: liveSession } : {}) })) {
+    if (await runner.start({ message: text, ...(draftMode ? { mode: 'draft' } : {}), ...(source ? { source } : liveSession ? { session_id: liveSession } : {}) })) {
       setTrackRun(true)
       setText('')
       setDraftMode(false)
+      setBranchFrom(undefined)
     }
   }
   return <>
     <PageHeading title="Conversations" description="Inspect a turn and trace the evidence supplied to APERTURE.">
       <Button aria-expanded={showExperienceSearch} aria-controls="experience-search" onClick={() => setShowExperienceSearch(value => !value)}><Search size={17} /> Search history</Button>
-      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setDraftMode(false); setTrackRun(false); setRestoreDraft(false); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
+      <Button variant="primary" disabled={runner.isBusy} onClick={() => { setText(''); setDraftMode(false); setTrackRun(false); setBranchFrom(undefined); navigate('conversations', { new: '1' }) }}><Plus size={17} /> New conversation</Button>
     </PageHeading>
     <div id="experience-search" hidden={!showExperienceSearch}>{showExperienceSearch && <ExperienceSearch revision={revision} episode={selected} onSource={() => setTrackRun(false)} />}</div>
     <div className="conversation-grid">
@@ -108,6 +114,7 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
         <div className="messages">
           <Feedback {...session} />
           <Feedback {...detail} />
+          {original && <LinkLine to={href('conversations', { session: original.episode_id, turn: original.turn_id })} title="Open source turn" />}
           {detail.data?.events.filter(event => event.event_type !== 'turn_evidence_trace').map(event => {
             const user = event.event_type === 'user_message'
             const reply = event.event_type === 'assistant_message'
@@ -129,8 +136,11 @@ export function Conversations({ route, revision, runner }: { route: Route; revis
           {active?.phase === 'failed' && <State kind="error" title="Conversation run failed">{active.error}</State>}
           {active?.phase === 'completed' && active.answer && (!active.turn || !detail.data?.replies.length) && <article className="message message-aperture"><header><AudioWaveform size={16} /><strong>APERTURE response</strong></header><p>{active.answer}</p></article>}
         </div>
+        {selected && turn && detail.data?.can_continue && !source && <Button disabled={runner.isBusy} onClick={() => setBranchFrom({ episode_id: selected, turn_id: turn })}>Continue from this turn</Button>}
+        {!composerEnabled && candidateSession && candidateSession === runner.unavailableSession && <p className="form-error" role="alert">This session ended. Continue from a recorded turn to keep its context.</p>}
         {composerEnabled && <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
           {runner.error && <div className="form-error" role="alert">{runner.error}</div>}
+          {source && <div>Continuing in a new conversation <Button variant="quiet" onClick={() => setBranchFrom(undefined)} disabled={runner.isBusy}>Cancel continuation</Button></div>}
           <div><textarea rows={2} aria-label="Message APERTURE" placeholder="Message APERTURE…" maxLength={16000} value={text} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!runner.isBusy) void send() } }} /><Button type="submit" variant="primary" size="icon" aria-label="Send message" disabled={!text.trim() || runner.isBusy}><ArrowUp size={18} /></Button></div>
           <span className="flex flex-wrap items-center gap-2">
             <Button variant={draftMode ? 'primary' : 'quiet'} aria-pressed={draftMode} disabled={runner.isBusy} onClick={() => setDraftMode(!draftMode)}>Write draft</Button>

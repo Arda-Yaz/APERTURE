@@ -85,6 +85,32 @@ class PendingMemoryDecisionTests(unittest.TestCase):
             reopened.approve_pending_user_memory(proposal["id"])
         self.assertEqual(reopened.recent_records(), [])
 
+    def test_edited_approval_requires_exact_authorization_and_preserves_original(self):
+        import main
+
+        proposal, event = self.proposal()
+        edited = 'The user prefers morning tea on weekdays.'
+        command = self.command_event("approve", proposal["id"])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.memories.approve_pending_user_memory(
+                proposal["id"], decision_event_id=command["id"], edited_content=edited)
+        self.assertEqual(self.memories.recent_records(), [])
+        with patch.object(main, "get_memory_store", return_value=self.memories):
+            approved = main.decide_memory_proposal(proposal["id"], "approve", edited_content=edited)
+        reopened = memory.MemoryStore(self.memories.db_path)
+        reviewed = reopened.get_pending_user_memory(proposal["id"])
+        record = reopened.get_by_id(approved["resulting_memory_id"])
+        self.assertEqual(reviewed["content"], proposal["content"])
+        self.assertEqual(reviewed["approved_content"], edited)
+        self.assertEqual(record["content"], edited)
+        self.assertEqual(record["evidence_event_ids"], [event["id"]])
+        audit, = experience.get_events_by_ids([reviewed["decision_event_id"]])
+        self.assertEqual(audit["metadata"]["edited_content_sha256"], memory.approval_edit_digest(edited))
+        with self.assertRaisesRegex(ValueError, "different wording"):
+            reopened.approve_pending_user_memory(proposal["id"], edited_content="Different wording.")
+        with self.assertRaisesRegex(ValueError, "different wording"):
+            reopened.approve_pending_user_memory(proposal["id"])
+
     def test_approved_proposal_cannot_be_rejected(self):
         proposal, _ = self.proposal()
         command = self.command_event("approve", proposal["id"])
@@ -132,6 +158,7 @@ class PendingMemoryDecisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "target changed"):
             self.memories.approve_pending_user_memory(
                 later["id"], decision_event_id=later_command["id"])
+        self.assertIn("target changed", self.memories.pending_proposal_stale_reason(later))
         self.assertEqual(self.memories.get_pending_user_memory(later["id"])["status"],
                          "pending")
 

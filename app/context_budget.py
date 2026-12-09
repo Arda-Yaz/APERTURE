@@ -60,6 +60,7 @@ def prepare_messages(messages, tools=None, options=None):
     optional = []
     for message in messages:
         message.pop('_aperture_draft', None)
+        message.pop('_aperture_imported', None)
         suffix = message.pop('_aperture_optional_suffix', None)
         whole = bool(message.pop('_aperture_optional_context', False))
         optional.append(suffix if isinstance(suffix, str) and suffix
