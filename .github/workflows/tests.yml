@@ -39,8 +39,23 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
       - uses: pnpm/action-setup@v6
         with:
           version: 10
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install browser smoke test dependencies
+        working-directory: .
+        run: |
+          python -m pip install -r requirements.txt
+          npm install --prefix "$env:RUNNER_TEMP/aperture-browser" --no-save --no-audit --no-fund playwright@1.62.1
+      - name: Exercise conversation continuity in Edge
+        working-directory: .
+        run: |
+          $env:APERTURE_PYTHON = 'python'
+          $env:APERTURE_PLAYWRIGHT_PATH = "$env:RUNNER_TEMP/aperture-browser/node_modules/playwright"
+          node tools/web_smoke.cjs

@@ -32,6 +32,11 @@ Open Conversations to start a local session. Try asking APERTURE to remember tha
 
 Select **Write draft** for a single reply that uses the current conversation and leaves tools and automatic memory updates off. In the CLI, enter `/draft <request>`. The draft and its request appear in conversation history.
 
+Reload the browser to return to an active conversation. To branch from a
+completed historical turn, open it and select **Continue from this turn**.
+The new conversation links back to the source and uses the recent recorded
+user messages and replies through the selected turn as context.
+
 ## CLI and desktop viewer
 
 Use the CLI for terminal interaction or the desktop viewer for read-only inspection. Choose a session and turn in the viewer to see the recorded reply and available source events.
@@ -76,7 +81,7 @@ See the [project contract](docs/APERTURE_CONTRACT.md) and [cognitive boundaries]
 .\.venv\Scripts\python.exe -B tools\run_isolated_tests.py --report .reliability-tmp\local-tests.json
 ```
 
-Windows CI runs these regression tests with temporary SQLite stores and blocks unmocked Ollama calls. The [memory approval evaluation](docs/MEMORY_ACCEPTANCE_EVALUATION.md) and [retrieval experiments](docs/RETRIEVAL_DEPTH_FOLLOWUP.md) document what the measured cases establish and where the model timed out.
+Windows CI runs these regression tests with temporary SQLite stores and blocks unmocked Ollama calls. It also exercises the built web app in Microsoft Edge with synthetic responses. The [memory approval evaluation](docs/MEMORY_ACCEPTANCE_EVALUATION.md) and [retrieval experiments](docs/RETRIEVAL_DEPTH_FOLLOWUP.md) document what the measured cases establish and where the model timed out.
 
 ## Project status
 
